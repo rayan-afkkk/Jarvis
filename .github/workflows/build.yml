@@ -51,6 +51,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Package
+        shell: bash
         run: npx electron-builder ${{ matrix.target }} --publish never -c.mac.identity=null
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
