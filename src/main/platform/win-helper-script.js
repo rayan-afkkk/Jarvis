@@ -4,6 +4,8 @@
 
 module.exports = String.raw`
 $ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;

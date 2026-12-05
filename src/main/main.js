@@ -484,9 +484,13 @@ function startGhost(task) {
   log(`Ghost started: ${task}`);
   globalShortcut.register('Escape', () => ghost.stop('Stopped. You pressed Escape.'));
   clearCollapse();
+  // Keep the notch out of the ghost's screenshots (only while it runs, so normal screen recordings still show it).
+  notchWin.setContentProtection(true);
+  const unprotect = () => notchWin && !notchWin.isDestroyed() && notchWin.setContentProtection(false);
   ghost
     .run(task)
     .then(async (r) => {
+      unprotect();
       globalShortcut.unregister('Escape');
       log(`Ghost ${r.success ? 'finished' : 'stopped'}: ${r.summary}`);
       flow.phase = 'reply';
@@ -496,6 +500,7 @@ function startGhost(task) {
       collapseLater(8000);
     })
     .catch((e) => {
+      unprotect();
       globalShortcut.unregister('Escape');
       log(`Ghost error: ${e.message}`);
       toast(e.message, 'error', '', 5000);
@@ -531,7 +536,6 @@ function createNotch() {
     webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true }
   });
   notchWin.setAlwaysOnTop(true, 'screen-saver');
-  notchWin.setContentProtection(true);
   if (IS_MAC) notchWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   if (!IS_LINUX) notchWin.setIgnoreMouseEvents(true, { forward: true });
   placeNotch();
@@ -600,7 +604,7 @@ function showCenter(tab) {
       if (/^https:\/\//.test(url)) shell.openExternal(url);
       return { action: 'deny' };
     });
-    if (IS_MAC) app.dock.show().catch(() => {});
+    if (IS_MAC) Promise.resolve(app.dock.show()).catch(() => {});
   } else {
     centerWin.show();
     centerWin.focus();
