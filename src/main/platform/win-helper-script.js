@@ -103,6 +103,101 @@ public static class JAudio {
 }
 "@
 
+# UI Automation (optional): lists clickable elements of the foreground window so the ghost can click exactly.
+$script:uia = $false
+try {
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+  Add-Type -AssemblyName WindowsBase
+  $refs = foreach ($n in 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase') {
+    ([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq $n } | Select-Object -First 1).Location
+  }
+  Add-Type -ReferencedAssemblies $refs -TypeDefinition @"
+using System;
+using System.Text;
+using System.Threading;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+
+public static class JUia {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+
+  static string Esc(string s) {
+    if (s == null) return "";
+    var sb = new StringBuilder();
+    foreach (char c in s) {
+      if (c == '"' || c == '\\') { sb.Append('\\'); sb.Append(c); }
+      else if (c < (char)32) sb.Append(' ');
+      else sb.Append(c);
+    }
+    return sb.ToString();
+  }
+
+  public static string Elements(int max, int budgetMs) {
+    IntPtr h = GetForegroundWindow();
+    var title = new StringBuilder(512);
+    string items = "[]";
+    bool timedOut = false;
+    if (h != IntPtr.Zero) {
+      GetWindowText(h, title, 512);
+      string res = null;
+      var t = new Thread(() => { try { res = Collect(h, max); } catch { res = "[]"; } });
+      t.IsBackground = true;
+      t.Start();
+      if (t.Join(budgetMs) && res != null) items = res; else timedOut = true;
+    }
+    string name = title.ToString();
+    if (name.Length > 120) name = name.Substring(0, 120);
+    return "{\"title\":\"" + Esc(name) + "\",\"timedOut\":" + (timedOut ? "true" : "false") + ",\"items\":" + items + "}";
+  }
+
+  static string Collect(IntPtr h, int max) {
+    var root = AutomationElement.FromHandle(h);
+    ControlType[] types = {
+      ControlType.Button, ControlType.Edit, ControlType.Hyperlink, ControlType.MenuItem, ControlType.ListItem,
+      ControlType.TabItem, ControlType.CheckBox, ControlType.RadioButton, ControlType.ComboBox, ControlType.TreeItem,
+      ControlType.SplitButton, ControlType.DataItem, ControlType.Document
+    };
+    var conds = new Condition[types.Length];
+    for (int i = 0; i < types.Length; i++) conds[i] = new PropertyCondition(AutomationElement.ControlTypeProperty, types[i]);
+    var cond = new AndCondition(new OrCondition(conds), new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+    var cr = new CacheRequest();
+    cr.Add(AutomationElement.NameProperty);
+    cr.Add(AutomationElement.ControlTypeProperty);
+    cr.Add(AutomationElement.BoundingRectangleProperty);
+    cr.Add(AutomationElement.IsEnabledProperty);
+    cr.AutomationElementMode = AutomationElementMode.None;
+    AutomationElementCollection all;
+    using (cr.Activate()) { all = root.FindAll(TreeScope.Descendants, cond); }
+    var sb = new StringBuilder("[");
+    int n = 0;
+    foreach (AutomationElement e in all) {
+      if (n >= max) break;
+      var c = e.Cached;
+      if (!c.IsEnabled) continue;
+      var r = c.BoundingRectangle;
+      if (r.IsEmpty || r.Width < 4 || r.Height < 4) continue;
+      var ct = c.ControlType;
+      string nm = c.Name ?? "";
+      if (nm.Length > 50) nm = nm.Substring(0, 50);
+      bool field = ct == ControlType.Edit || ct == ControlType.Document || ct == ControlType.ComboBox;
+      if (nm.Trim().Length == 0 && !field) continue;
+      string type = ct.ProgrammaticName.Replace("ControlType.", "");
+      if (n > 0) sb.Append(',');
+      sb.Append("{\"type\":\"").Append(type).Append("\",\"name\":\"").Append(Esc(nm))
+        .Append("\",\"l\":").Append((int)r.Left).Append(",\"t\":").Append((int)r.Top)
+        .Append(",\"w\":").Append((int)r.Width).Append(",\"h\":").Append((int)r.Height).Append('}');
+      n++;
+    }
+    sb.Append(']');
+    return sb.ToString();
+  }
+}
+"@
+  $script:uia = $true
+} catch { }
+
 [JInput]::Init()
 [Console]::Out.WriteLine('{"ready":true}')
 [Console]::Out.Flush()
@@ -127,6 +222,8 @@ while ($true) {
       'setvol' { [JAudio]::Set([float]([math]::Max(0, [math]::Min(100, [double]$c.level)) / 100)) }
       'mute'   { [JAudio]::Mute([bool]$c.on) }
       'apps'   { $result = @(Get-StartApps | Select-Object Name, AppID) }
+      'elements' { if ($script:uia) { $result = [JUia]::Elements([int]$c.max, [int]$c.budget) } }
+      'ping'   { $result = @{ uia = $script:uia } }
       default  { throw "unknown op $($c.op)" }
     }
     [Console]::Out.WriteLine((@{ id = $id; ok = $true; result = $result } | ConvertTo-Json -Compress -Depth 4))

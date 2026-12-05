@@ -7,82 +7,82 @@
 <link rel="stylesheet" href="../shared/base.css">
 <link rel="stylesheet" href="notch.css">
 </head>
-<body>
+<body class="island">
 <div id="notch" class="notch" data-mode="idle">
 
   <div class="layer compact" data-layer="idle">
-    <span class="orb-dot"></span>
-    <span id="clock" class="mono muted small">--:--</span>
+    <span class="orb sm"><i></i></span>
+    <span id="clock" class="clock">--:--</span>
   </div>
 
   <div class="layer compact" data-layer="listening">
-    <svg class="ic accent" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
-    <span id="listenText" class="grow soft nowrap">Listening…</span>
+    <span id="listenOrb" class="orb sm live"><i></i></span>
+    <span id="listenText" class="grow label nowrap ellipsis">Listening</span>
     <span id="bars" class="bars" aria-hidden="true"></span>
   </div>
 
   <div class="layer compact" data-layer="thinking">
-    <span class="spinner" aria-hidden="true"></span>
-    <span id="thinkText" class="grow soft nowrap ellipsis">Thinking…</span>
+    <span class="orb sm spin"><i></i></span>
+    <span id="thinkText" class="grow label shimmer nowrap ellipsis">Thinking</span>
   </div>
 
   <div class="layer compact" data-layer="ghost">
-    <svg class="ic accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 2-3 6z"></path></svg>
-    <span id="ghostStep" class="strong nowrap">Ghost</span>
-    <span id="ghostNote" class="grow muted nowrap ellipsis">Starting</span>
-    <span class="progress"><span id="ghostBar"></span></span>
+    <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.2l13.6 7.9c.6.4.5 1.3-.2 1.5l-5.4 1.5-2.6 5.1c-.3.7-1.3.6-1.5-.1L4 4.3c-.2-.8.4-1.4 1-1.1z"></path></svg>
+    <span id="ghostNote" class="grow label nowrap ellipsis">Starting</span>
+    <span id="ghostStep" class="meta nowrap"></span>
     <button id="ghostStop" class="stop" aria-label="Stop ghost cursor" title="Stop (Esc)"><span></span></button>
+    <span class="progress" aria-hidden="true"><span id="ghostBar"></span></span>
   </div>
 
   <div class="layer compact" data-layer="toast">
     <span id="toastIcon" class="toast-icon"></span>
-    <span id="toastText" class="grow nowrap ellipsis">Done</span>
-    <span id="toastMeta" class="muted small nowrap"></span>
+    <span id="toastText" class="grow label nowrap ellipsis">Done</span>
+    <span id="toastMeta" class="meta nowrap"></span>
   </div>
 
   <div class="layer card" data-layer="greet">
-    <div class="row">
-      <span class="orb"><span></span></span>
+    <div class="row head">
+      <span class="orb md"><i></i></span>
       <div class="col grow">
-        <span id="greetTitle" class="title">Good evening.</span>
-        <span id="greetSub" class="muted small">Double clap</span>
+        <span id="greetTitle" class="title">Evening.</span>
+        <span id="greetSub" class="meta">Double clap</span>
       </div>
       <span id="greetTemp" class="temp"></span>
     </div>
-    <p id="greetLine" class="soft body"></p>
+    <p id="greetLine" class="body"></p>
     <div class="row actions">
-      <button class="btn primary" data-action="talk">Talk</button>
-      <button class="btn" data-action="open-center">Command Center</button>
-      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+      <button class="btn primary" data-action="talk"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>Talk</button>
+      <button class="btn" data-action="open-center">Open Jarvis</button>
+      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
     </div>
   </div>
 
   <div class="layer card" data-layer="reply">
-    <p id="replyHeard" class="muted small heard"></p>
+    <p id="replyHeard" class="heard"></p>
     <p id="replyText" class="body reply"></p>
     <div class="row actions">
-      <button class="btn" data-action="talk">Reply</button>
-      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+      <button class="btn" data-action="talk"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>Reply</button>
+      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
     </div>
   </div>
 
   <div class="layer card" data-layer="confirm">
-    <div class="row">
-      <svg class="ic warn" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17h.01"></path></svg>
-      <span id="confirmText" class="body grow">Continue?</span>
+    <div class="row head">
+      <span class="badge warn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5h.01"></path></svg></span>
+      <span id="confirmText" class="body strong grow">Continue?</span>
     </div>
     <div class="row actions">
-      <button class="btn light" data-action="confirm-yes">Yes</button>
+      <button class="btn primary" data-action="confirm-yes">Yes</button>
       <button class="btn" data-action="confirm-no">No</button>
-      <span class="muted small push">or just say it</span>
+      <span class="meta push">or just say it</span>
     </div>
   </div>
 
   <div class="layer card" data-layer="reminder">
-    <div class="row">
-      <svg class="ic accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"></path><path d="M10.3 20a1.9 1.9 0 0 0 3.4 0"></path></svg>
+    <div class="row head">
+      <span class="badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9"></path><path d="M10.3 20a1.9 1.9 0 0 0 3.4 0"></path></svg></span>
       <div class="col grow">
-        <span id="remKind" class="muted small">Reminder</span>
+        <span id="remKind" class="meta">Reminder</span>
         <span id="remText" class="body strong">…</span>
       </div>
     </div>
@@ -95,18 +95,14 @@
   <div class="layer card" data-layer="menu">
     <form id="askForm" class="ask">
       <label for="askInput" class="sr-only">Ask Jarvis</label>
-      <input id="askInput" autocomplete="off" placeholder="Type a command, or press Talk…">
-      <button type="submit" class="btn primary">Go</button>
+      <input id="askInput" autocomplete="off" placeholder="Ask or tell Jarvis anything">
+      <button type="submit" class="send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"></path></svg></button>
     </form>
     <div class="row actions">
-      <button class="btn" data-action="talk">
-        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>Talk
-      </button>
-      <button class="btn" data-action="ghost-prompt">
-        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 2-3 6z"></path></svg>Ghost
-      </button>
-      <button class="btn" data-action="open-center">Command Center</button>
-      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+      <button class="chip" data-action="talk"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>Talk</button>
+      <button class="chip" data-action="ghost-prompt"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.2l13.6 7.9c.6.4.5 1.3-.2 1.5l-5.4 1.5-2.6 5.1c-.3.7-1.3.6-1.5-.1L4 4.3c-.2-.8.4-1.4 1-1.1z"></path></svg>Ghost</button>
+      <button class="chip" data-action="open-center"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"></rect><rect x="13" y="4" width="7" height="7" rx="1.5"></rect><rect x="4" y="13" width="7" height="7" rx="1.5"></rect><rect x="13" y="13" width="7" height="7" rx="1.5"></rect></svg>Command Center</button>
+      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
     </div>
   </div>
 

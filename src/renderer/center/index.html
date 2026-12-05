@@ -109,6 +109,19 @@
         <button class="btn primary" type="submit">Add</button>
       </form>
       <ul id="memList" class="list big"></ul>
+
+      <header class="head sub">
+        <div class="col grow">
+          <h2>Ghost training</h2>
+          <span class="muted">Tips the ghost cursor uses on every task. It adds its own after runs; you can teach it too, or say “teach the ghost that…”.</span>
+        </div>
+      </header>
+      <form class="askbar" id="lessonForm">
+        <label for="lessonInput" class="sr-only">New ghost tip</label>
+        <input id="lessonInput" autocomplete="off" placeholder="e.g. My WhatsApp is the desktop app, not the website">
+        <button class="btn primary" type="submit">Teach</button>
+      </form>
+      <ul id="lessonList" class="list big"></ul>
     </section>
 
     <!-- SETTINGS -->
@@ -122,32 +135,46 @@
           </label>
           <span id="keyStatus" class="small muted"></span>
           <label class="field"><span>Chat model (fast)</span><input id="chatModel" list="modelList" autocomplete="off"></label>
-          <label class="field"><span>Ghost cursor model (smart, sees the screen)</span><input id="ghostModel" list="modelList" autocomplete="off"></label>
+          <label class="field"><span>Ghost model, fast mode</span><input id="ghostModel" list="modelList" autocomplete="off"></label>
+          <label class="field"><span>Ghost model, smart mode</span><input id="ghostSmartModel" list="modelList" autocomplete="off"></label>
           <datalist id="modelList"></datalist>
           <div class="row"><button class="btn" id="loadModels">Load my models</button><span id="modelsStatus" class="small muted"></span></div>
         </section>
 
         <section class="card">
           <span class="lbl">You</span>
-          <label class="field"><span>Call me</span><input id="userTitle" placeholder="sir"></label>
-          <label class="field"><span>Name (optional)</span><input id="userName"></label>
+          <label class="field"><span>Name</span><input id="userName" placeholder="Used now and then, never every sentence"></label>
+          <label class="field"><span>Call me (optional title)</span><input id="userTitle" placeholder="Leave empty for none"></label>
           <label class="field"><span>Home city (for weather)</span><input id="city" placeholder="e.g. Lahore"></label>
         </section>
 
         <section class="card">
           <span class="lbl">Voice</span>
           <div class="toggle-row"><div class="col grow"><span class="t">Speak replies</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Speak replies" data-setting="voice.enabled"></button></div>
-          <label class="field"><span>Voice</span><select id="voiceName"><option value="">Automatic (British if available)</option></select></label>
+          <label class="field"><span>Engine</span><select id="voiceProvider">
+            <option value="gemini">Natural (Gemini voice, needs internet)</option>
+            <option value="system">System voice (offline, robotic)</option>
+          </select></label>
+          <label class="field" id="geminiVoiceField"><span>Voice</span><select id="geminiVoice"></select></label>
+          <label class="field" id="styleField"><span>Delivery</span><input id="voiceStyle" autocomplete="off"></label>
+          <label class="field" id="systemVoiceField"><span>System voice</span><select id="voiceName"><option value="">Automatic</option></select></label>
           <div class="col"><div class="row small muted"><label for="voiceRate" class="grow">Speed</label><span id="rateVal"></span></div><input id="voiceRate" type="range" min="70" max="150" step="5"></div>
-          <button class="btn" id="testVoice">Test voice</button>
+          <div class="row"><button class="btn" id="testVoice">Test voice</button><span id="ttsInfo" class="small muted"></span></div>
         </section>
 
         <section class="card">
           <span class="lbl">Behaviour</span>
           <label class="field"><span>Hotkey</span><input id="hotkey" placeholder="CommandOrControl+Shift+Space"></label>
+          <label class="field"><span>Notch style</span><select id="notchStyle">
+            <option value="auto">Automatic</option>
+            <option value="island">Floating island</option>
+            <option value="notch">Attached to the top edge</option>
+          </select></label>
           <div class="toggle-row"><div class="col grow"><span class="t">Start with my laptop</span><span class="muted small">Always alive in the background</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Start at login" data-setting="startAtLogin"></button></div>
           <div class="toggle-row"><div class="col grow"><span class="t">Ask before risky actions</span><span class="muted small">Closing apps, locking, and the ghost's send/buy/delete</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Ask before risky actions" data-setting="safety.confirmRisky"></button></div>
           <label class="field"><span>Ghost step limit</span><input id="ghostSteps" type="number" min="5" max="80"></label>
+          <div class="toggle-row"><div class="col grow"><span class="t">Ghost smart mode</span><span class="muted small">Slower, thinks harder. Use for tricky apps</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Ghost smart mode" data-setting="ghostSmart"></button></div>
+          <div class="toggle-row"><div class="col grow"><span class="t">Ghost learns from runs</span><span class="muted small">Saves a short tip after each task</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Ghost learns" data-setting="ghostLearn"></button></div>
           <div class="col"><span class="small muted">Accent colour</span><div class="row" id="accents"></div></div>
         </section>
       </div>

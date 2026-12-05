@@ -9,9 +9,10 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 | | |
 |---|---|
 | **Double-clap wake** | Listens for two claps (on-device, nothing is sent anywhere). Jarvis greets you with the weather and your next reminder, then listens. |
-| **The notch** | A tiny black pill at the top of the screen. It stretches sideways for quick status and springs open into a card when you tap it, clap, or Jarvis needs you. You can type commands into it too. |
-| **Ghost cursor** | Looks at your screen, plans, and clicks/types/scrolls to finish multi-step tasks in any app or site. You can watch it move. Press **Esc**, hit stop, or just grab your mouse to take over. It always asks before sending, buying, deleting or posting. |
-| **Voice + chat** | Speak or type. Understands English, Urdu and Hindi mixed together. Replies out loud. After answering, it keeps listening for a few seconds for follow-up questions. |
+| **The notch** | A small floating island at the top of the screen (on a Mac it hangs from the edge like a real notch). It stretches for quick status and springs open into a card when you tap it, clap, or Jarvis needs you. You can type commands into it too. |
+| **Ghost cursor** | Looks at your screen, plans, and clicks/types/scrolls to finish multi-step tasks in any app or site. It glides to each target and can chain several actions per step. On Windows it also reads the app's buttons and fields (UI Automation) so it clicks exactly. Press **Esc**, hit stop, or grab your mouse to take over. It always asks before sending, buying, deleting or posting. |
+| **Ghost training** | After each run the ghost writes itself a short tip (e.g. "In Spotify, ctrl+L focuses search") and uses it next time. You can teach it too: say "teach the ghost that my WhatsApp is the desktop app", or add tips under **Memory → Ghost training**. |
+| **Voice + chat** | Speak or type. Understands English, Urdu and Hindi mixed together. Replies out loud in a natural Gemini voice (30 voices to choose from, or the offline system voice). Short, plain answers, no movie-butler lines. After answering, it keeps listening for a few seconds for follow-ups. |
 | **Real actions** | Open/close apps, open sites, Google/YouTube search, play a song on YouTube, play/pause/next, volume, weather, timers, reminders, find & open files, clipboard, screenshots, lock screen, system status. |
 | **Routines** | One phrase, many actions: "run study mode" opens your stuff and plays lofi. Edit them in the Command Center. |
 | **Memory** | "Remember my study block is 8 to 10 PM." Jarvis uses it later. View or delete memories anytime. |
@@ -100,7 +101,8 @@ src/
     main.js             windows, tray, hotkey, the clap → greet → listen → think → speak flow
     assistant.js        Gemini chat with function calling (keeps thought signatures intact)
     tools.js            every action Jarvis can take, as Gemini function declarations
-    ghost.js            ghost cursor: screenshot → Gemini picks one action → animate + do it
+    ghost.js            ghost cursor: screenshot (+ UI elements) → Gemini picks actions → glide + do them; learns tips
+    tts.js              natural voice: Gemini TTS, model auto-discovery, sentence pipelining, cache
     gemini.js           tiny REST client (generateContent, models.list)
     platform/           OS control: mouse/keyboard, volume, media keys, apps (Windows uses a
                         persistent PowerShell + SendInput helper; macOS uses JXA/AppleScript)
@@ -113,7 +115,7 @@ src/
     shared/             clap detector, WAV encoder, base styles
 ```
 
-Models are configurable: by default Jarvis uses `gemini-flash-latest` for chat and `gemini-pro-latest` for the ghost cursor. Use **Load my models** in Settings to pick any model your key can access.
+Models are configurable: by default Jarvis uses `gemini-flash-latest` for chat and for the ghost cursor (fast mode). Turn on **Ghost smart mode** in Settings to use `gemini-pro-latest` for tricky apps. The voice picks the newest Gemini TTS model your key can use. Use **Load my models** in Settings to pick any model your key can access.
 
 ### Not done yet
 

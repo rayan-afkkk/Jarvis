@@ -12,13 +12,14 @@ function classifyYesNo(text) {
   return null;
 }
 
-function greetingFor(date, title) {
+/** Short, natural greeting. `who` is the user's name or chosen title (may be empty). */
+function greetingFor(date, who) {
   const h = date.getHours();
-  const t = title ? `, ${title}` : '';
-  if (h >= 5 && h < 12) return `Good morning${t}.`;
-  if (h >= 12 && h < 17) return `Good afternoon${t}.`;
-  if (h >= 17 && h < 22) return `Good evening${t}.`;
-  return `Up late${t}?`;
+  const t = who ? `, ${who}` : '';
+  if (h >= 5 && h < 12) return `Morning${t}.`;
+  if (h >= 12 && h < 17) return `Hey${t}.`;
+  if (h >= 17 && h < 22) return `Evening${t}.`;
+  return `Still up${t}?`;
 }
 
 module.exports = { classifyYesNo, greetingFor };

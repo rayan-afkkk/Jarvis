@@ -55,9 +55,35 @@ const DECLARATIONS = {
         'Spawn the ghost cursor: an agent that looks at the screen and uses the mouse and keyboard to do a multi-step task in any app or website ' +
         '(fill forms, write documents, navigate sites, click through settings). Use it when no other tool can do the job, or when the user says "ghost" or "spawn ghost cursor".',
       parameters: obj({ task: S('Complete description of the goal, including any details the user gave') }, ['task'])
+    },
+    {
+      name: 'teach_ghost',
+      description: 'Teach the ghost cursor a tip it should use on future tasks, e.g. "my WhatsApp is the desktop app, not the website" or "in Canva, the share button is top right".',
+      parameters: obj({ tip: S('The tip, as one short sentence') }, ['tip'])
     }
   ]
 };
+
+const MAX_LESSONS = 40;
+
+/** Store a ghost lesson (deduplicated, newest last, capped). */
+function addLesson(data, text, source = 'auto') {
+  const t = String(text || '').trim().replace(/\s+/g, ' ');
+  if (!t) return null;
+  const all = data.get('ghostLessons') || [];
+  const same = all.find((l) => l.text.toLowerCase() === t.toLowerCase());
+  const list = all.filter((l) => l !== same);
+  // A tip the user taught stays "taught" even if the ghost later learns the same thing.
+  const src = same && same.source === 'user' ? 'user' : source;
+  list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), text: t, source: src, at: Date.now() });
+  // Tips the user taught are kept over automatic ones when trimming.
+  while (list.length > MAX_LESSONS) {
+    const i = list.findIndex((l) => l.source !== 'user');
+    list.splice(i >= 0 ? i : 0, 1);
+  }
+  data.set('ghostLessons', list);
+  return t;
+}
 
 const RISKY = new Set(['close_app', 'lock_screen']);
 
@@ -263,6 +289,9 @@ function createTools(ctx) {
     },
     async start_ghost_task({ task }) {
       return ctx.startGhost(task);
+    },
+    async teach_ghost({ tip }) {
+      return { learned: addLesson(data, tip, 'user') };
     }
   };
 
@@ -285,4 +314,4 @@ function createTools(ctx) {
   return { run, enabledDeclarations, impl };
 }
 
-module.exports = { createTools, DECLARATIONS, normalizeUrl, walkFind };
+module.exports = { createTools, DECLARATIONS, normalizeUrl, walkFind, addLesson };

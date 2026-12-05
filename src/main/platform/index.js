@@ -32,7 +32,7 @@ class WinHelper {
   start() {
     if (this.readyPromise) return this.readyPromise;
     const script = require('./win-helper-script');
-    const file = path.join(os.tmpdir(), 'jarvis-helper-v1.ps1');
+    const file = path.join(os.tmpdir(), 'jarvis-helper-v2.ps1');
     fs.writeFileSync(file, script, 'utf8');
     this.readyPromise = new Promise((resolve, reject) => {
       const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], {
@@ -218,6 +218,15 @@ const input = {
   }
 };
 
+// ---------- UI elements of the foreground window (Windows UI Automation) ----------
+/** Returns { title, items: [{ type, name, l, t, w, h }] } in physical pixels, or null where unsupported. */
+async function uiElements({ max = 80, budget = 900 } = {}) {
+  if (PLATFORM !== 'win32') return null;
+  const raw = await winHelper.call('elements', { max, budget }, budget + 1500);
+  if (!raw) return null;
+  return typeof raw === 'string' ? JSON.parse(raw) : raw;
+}
+
 // ---------- System controls ----------
 const system = {
   async getVolume() {
@@ -346,4 +355,4 @@ function stopAll() {
   if (winHelper) winHelper.stop();
 }
 
-module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks };
+module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks, uiElements, winHelper };

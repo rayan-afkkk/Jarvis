@@ -10,7 +10,7 @@ const { parseResponse, functionResponsePart } = require('../src/main/gemini');
 const { Assistant } = require('../src/main/assistant');
 const { createTools, normalizeUrl, DECLARATIONS } = require('../src/main/tools');
 const { Scheduler } = require('../src/main/scheduler');
-const { GhostAgent, GHOST_TOOLS } = require('../src/main/ghost');
+const { GhostAgent, GHOST_TOOLS, pickLessons } = require('../src/main/ghost');
 const { bestMatch } = require('../src/main/util/fuzzy');
 const { classifyYesNo, greetingFor } = require('../src/main/util/phrases');
 const { parseCombo, winVks } = require('../src/main/platform');
@@ -188,7 +188,7 @@ test('ghost agent maps 0-1000 coordinates, executes, and finishes on done', asyn
     onStatus: (s) => statuses.push(s.phase)
   });
   const r = await agent.run('search hello');
-  assert.deepStrictEqual(r, { success: true, summary: 'Searched for hello.' });
+  assert.deepStrictEqual(r, { success: true, summary: 'Searched for hello.', actions: 2 });
   assert.deepStrictEqual(clicks, [[960, 270], ['type', 'hello']]);
   assert.strictEqual(gemini.calls[0].toolMode, 'ANY');
   assert.ok(gemini.calls[1].contents.at(-1).parts[0].functionResponse, 'action result returned with next screenshot');
@@ -223,6 +223,62 @@ test('ghost agent stops when the user grabs the mouse', async () => {
   assert.match(r.summary, /moved the mouse/);
 });
 
+test('ghost runs a batch of actions in one turn, clicks listed elements, and learns', async () => {
+  const settings = tmpStore(DEFAULT_SETTINGS);
+  const done = [];
+  const gemini = fakeGemini([
+    [
+      { functionCall: { name: 'click_element', args: { id: 3, note: 'Search box' } } },
+      { functionCall: { name: 'type_text', args: { text: 'lofi', press_enter: true, note: 'Typing' } } },
+      { functionCall: { name: 'done', args: { success: true, summary: 'too early' } } }
+    ],
+    [{ functionCall: { name: 'press_keys', args: { keys: 'ctrl+l', note: 'Address bar' } } }],
+    [{ functionCall: { name: 'done', args: { success: true, summary: 'Playing lofi.' } } }],
+    [{ text: 'In YouTube, the search box is at the top center.' }]
+  ]);
+  const learned = [];
+  const agent = new GhostAgent({
+    gemini,
+    settings,
+    platform: {
+      input: {
+        click: async (x, y) => done.push(['click', x, y]),
+        type: async (t) => done.push(['type', t]),
+        keys: async (k) => done.push(['keys', k]),
+        move: async () => {},
+        scroll: async () => {}
+      }
+    },
+    capture: async () => ({ jpegBase64: 'AAAA', bounds: { x: 0, y: 0, width: 1000, height: 1000 }, scaleFactor: 1 }),
+    elements: async () => ({ title: 'YouTube', items: [{ id: 3, type: 'Edit', name: 'Search', x: 500, y: 60, sx: 500, sy: 60 }] }),
+    lessons: () => [{ text: 'Spotify search is ctrl+l' }, { text: 'YouTube search box is at the top' }],
+    learn: (t) => learned.push(t),
+    overlay: { show() {}, hide() {}, moveTo: async () => {}, pulse() {}, setLabel() {} },
+    confirm: async () => true,
+    openExternal: async () => {},
+    getCursor: () => ({ x: 500, y: 60 }),
+    onStatus: () => {}
+  });
+  const r = await agent.run('play lofi on youtube');
+  assert.strictEqual(r.summary, 'Playing lofi.');
+  assert.deepStrictEqual(done, [['click', 500, 60], ['type', 'lofi'], ['keys', 'enter'], ['keys', 'ctrl+l']]);
+  const answers = gemini.calls[1].contents.at(-1).parts.filter((p) => p.functionResponse);
+  assert.strictEqual(answers.length, 3, 'every call in the batch gets an answer');
+  assert.ok(answers[2].functionResponse.response.skipped, 'done inside a batch is not trusted');
+  assert.match(gemini.calls[0].contents[0].parts[0].text, /\[3\] Edit "Search" @ 500,60/);
+  assert.match(gemini.calls[0].system, /YouTube search box/);
+  assert.strictEqual(gemini.calls[0].thinkingLevel, 'low', 'fast mode by default');
+  await new Promise((res) => setTimeout(res, 20));
+  assert.deepStrictEqual(learned, ['In YouTube, the search box is at the top center.']);
+});
+
+test('lesson picking prefers lessons that share words with the task', () => {
+  const all = [{ text: 'Spotify search is ctrl+l' }, { text: 'WhatsApp needs the phone linked' }, { text: 'Chrome downloads are in ctrl+j' }];
+  const picked = pickLessons(all, 'open whatsapp and message ali', 2);
+  assert.strictEqual(picked[0], 'WhatsApp needs the phone linked');
+  assert.strictEqual(picked.length, 2);
+});
+
 test('fuzzy app matching', () => {
   const apps = [{ name: 'Google Chrome' }, { name: 'Visual Studio Code' }, { name: 'Calculator' }, { name: 'Spotify' }];
   assert.strictEqual(bestMatch('chrome', apps, (a) => a.name).item.name, 'Google Chrome');
@@ -236,8 +292,9 @@ test('yes/no understanding in English and Roman Urdu', () => {
   assert.strictEqual(classifyYesNo("no don't"), false);
   assert.strictEqual(classifyYesNo('nahi'), false);
   assert.strictEqual(classifyYesNo('banana'), null);
-  assert.strictEqual(greetingFor(new Date(2026, 0, 1, 19), 'sir'), 'Good evening, sir.');
-  assert.strictEqual(greetingFor(new Date(2026, 0, 1, 2), 'boss'), 'Up late, boss?');
+  assert.strictEqual(greetingFor(new Date(2026, 0, 1, 19), 'Sam'), 'Evening, Sam.');
+  assert.strictEqual(greetingFor(new Date(2026, 0, 1, 9), ''), 'Morning.');
+  assert.strictEqual(greetingFor(new Date(2026, 0, 1, 2), 'boss'), 'Still up, boss?');
 });
 
 test('key combos map to Windows virtual keys', () => {
@@ -255,4 +312,71 @@ test('wav encoder writes a valid 16 kHz mono header', () => {
   assert.strictEqual(v.getUint32(24, true), 16000);
   assert.strictEqual(v.getUint32(40, true), 16000 * 2);
   assert.ok(Math.abs(v.getInt16(44, true) - 16383) <= 1);
+});
+
+test('voice text is chunked so the first piece is short and starts playing fast', () => {
+  const { chunkText } = require('../src/main/tts');
+  const text = 'Done. I opened Spotify and started your lofi playlist. It should be playing now. Your next reminder is the study block at eight, and the weather looks clear for the rest of the evening.';
+  const chunks = chunkText(text);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks[0].length <= 120);
+  assert.strictEqual(chunks.join(' '), text);
+  assert.deepStrictEqual(chunkText('No punctuation at all'), ['No punctuation at all']);
+  assert.deepStrictEqual(chunkText('   '), []);
+});
+
+test('tts picks the newest flash voice model and retries after a retired model', async () => {
+  const { Tts, versionScore } = require('../src/main/tts');
+  assert.ok(versionScore('gemini-3.1-flash-tts-preview') > versionScore('gemini-2.5-pro-preview-tts'));
+  const settings = tmpStore(DEFAULT_SETTINGS);
+  const asked = [];
+  let listCalls = 0;
+  const gemini = {
+    async listModels() {
+      listCalls++;
+      return listCalls === 1
+        ? [{ id: 'gemini-flash-latest' }, { id: 'gemini-2.5-flash-preview-tts' }, { id: 'gemini-9.9-flash-tts' }]
+        : [{ id: 'gemini-2.5-flash-preview-tts' }];
+    },
+    async tts({ model, text, voice }) {
+      asked.push({ model, voice, text });
+      if (model === 'gemini-9.9-flash-tts') throw Object.assign(new Error('gone'), { status: 404 });
+      return { data: 'AAAA', sampleRate: 24000, wav: false };
+    }
+  };
+  const tts = new Tts(gemini, settings);
+  const out = await tts.synth('Hello there.');
+  assert.strictEqual(out.sampleRate, 24000);
+  assert.deepStrictEqual(asked.map((a) => a.model), ['gemini-9.9-flash-tts', 'gemini-2.5-flash-preview-tts']);
+  assert.strictEqual(asked[0].voice, 'Charon');
+  assert.match(asked[0].text, /Hello there\.$/);
+  await tts.synth('Hello there.');
+  assert.strictEqual(asked.length, 2, 'repeated lines come from the cache');
+});
+
+test('settings from older versions are migrated to the plainer defaults', () => {
+  const { migrateSettings } = require('../src/main/store');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jv-')), 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({ userTitle: 'sir', ghostModel: 'gemini-pro-latest', voice: { pitch: 0.95, rate: 1.1 } }));
+  const s = new JsonStore(file, DEFAULT_SETTINGS);
+  assert.strictEqual(migrateSettings(s), true);
+  assert.strictEqual(s.get('userTitle'), '');
+  assert.strictEqual(s.get('ghostModel'), 'gemini-flash-latest');
+  assert.strictEqual(s.get('voice.rate'), 1.1, 'user choices are kept');
+  assert.strictEqual(s.get('voice.provider'), 'gemini');
+  assert.strictEqual(migrateSettings(new JsonStore(file, DEFAULT_SETTINGS)), false, 'runs once');
+  const fresh = new JsonStore(path.join(path.dirname(file), 'new.json'), DEFAULT_SETTINGS);
+  assert.strictEqual(migrateSettings(fresh), false);
+});
+
+test('teach_ghost stores tips, deduplicated and capped', async () => {
+  const { addLesson } = require('../src/main/tools');
+  const data = tmpStore({ ghostLessons: [] });
+  addLesson(data, 'My WhatsApp is the desktop app', 'user');
+  addLesson(data, 'my whatsapp is the DESKTOP app', 'auto');
+  assert.strictEqual(data.get('ghostLessons').length, 1);
+  for (let i = 0; i < 60; i++) addLesson(data, `tip ${i}`);
+  const list = data.get('ghostLessons');
+  assert.strictEqual(list.length, 40);
+  assert.ok(list.some((l) => l.source === 'user'), 'taught tips survive trimming');
 });

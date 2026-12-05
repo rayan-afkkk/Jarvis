@@ -20,6 +20,7 @@
   --spring: cubic-bezier(.32, .72, 0, 1);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; color: inherit; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .mono { font-family: var(--mono); }

@@ -50,6 +50,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Check the Windows input/UI Automation helper
+        if: runner.os == 'Windows'
+        run: node scripts/check-win-helper.js
       - name: Package
         shell: bash
         run: npx electron-builder ${{ matrix.target }} --publish never -c.mac.identity=null

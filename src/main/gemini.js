@@ -108,6 +108,28 @@ class Gemini {
     }
   }
 
+  /** Text-to-speech. Returns { data: base64 PCM16 mono, sampleRate } (or WAV bytes with wav: true). */
+  async tts({ model, text, voice, signal }) {
+    const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`;
+    const json = await this._post(
+      url,
+      {
+        contents: [{ role: 'user', parts: [{ text }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+        }
+      },
+      { signal, timeoutMs: 30000, retries: 1 }
+    );
+    const parts = (json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
+    const audio = parts.find((p) => p.inlineData && p.inlineData.data);
+    if (!audio) throw new GeminiError('The voice model returned no audio.', 0);
+    const mime = audio.inlineData.mimeType || '';
+    const rate = Number((mime.match(/rate=(\d+)/) || [])[1]) || 24000;
+    return { data: audio.inlineData.data, sampleRate: rate, wav: /wav/i.test(mime) };
+  }
+
   async transcribe(model, wavBase64, signal) {
     const res = await this.generate({
       model,
@@ -142,7 +164,7 @@ class Gemini {
       if (!res.ok) throw new GeminiError(friendlyError(res.status, json), res.status);
       for (const m of json.models || []) {
         if ((m.supportedGenerationMethods || []).includes('generateContent') && /gemini/i.test(m.name)) {
-          out.push({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name });
+          out.push({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name, tts: /tts/i.test(m.name) });
         }
       }
       pageToken = json.nextPageToken;

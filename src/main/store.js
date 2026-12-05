@@ -64,10 +64,14 @@ class JsonStore {
 const DEFAULT_SETTINGS = {
   apiKeyEnc: '',
   apiKeyPlain: '',
+  settingsVersion: 2,
   chatModel: 'gemini-flash-latest',
-  ghostModel: 'gemini-pro-latest',
+  ghostModel: 'gemini-flash-latest', // fast mode
+  ghostSmartModel: 'gemini-pro-latest', // used when ghostSmart is on
+  ghostSmart: false,
+  ghostLearn: true,
   transcribeModel: 'gemini-flash-latest',
-  userTitle: 'sir',
+  userTitle: '',
   userName: '',
   city: '',
   location: null,
@@ -83,10 +87,15 @@ const DEFAULT_SETTINGS = {
   },
   voice: {
     enabled: true,
+    provider: 'gemini', // 'gemini' (natural) or 'system' (offline OS voice)
+    geminiVoice: 'Charon',
+    ttsModel: 'auto',
+    style: '',
     name: '',
     rate: 1.0,
-    pitch: 0.95
+    pitch: 1.0
   },
+  notchStyle: 'auto', // 'island' (floating pill), 'notch' (attached to the top edge), 'auto'
   safety: {
     confirmRisky: true,
     ghostMaxSteps: 30
@@ -109,7 +118,7 @@ const DEFAULT_SETTINGS = {
       description: 'Open your study apps, play lofi, focus',
       steps: [
         { tool: 'open_url', args: { url: 'https://www.youtube.com/results?search_query=lofi+study+music' } },
-        { tool: 'say', args: { text: 'Study mode is on. I will keep things quiet.' } }
+        { tool: 'say', args: { text: "Study mode's on. I'll keep it quiet." } }
       ]
     },
     {
@@ -126,11 +135,26 @@ const DEFAULT_SETTINGS = {
       description: 'Pause music and lock the laptop',
       steps: [
         { tool: 'media_control', args: { action: 'pause' } },
-        { tool: 'say', args: { text: 'Goodnight. Locking up.' } },
+        { tool: 'say', args: { text: 'Night. Locking up.' } },
         { tool: 'lock_screen', args: {} }
       ]
     }
   ]
 };
 
-module.exports = { JsonStore, deepMerge, DEFAULT_SETTINGS };
+/** Bring settings saved by older versions up to date. Returns true when something changed. */
+function migrateSettings(store) {
+  // Read the raw file: defaults are already merged into store.data.
+  const raw = store._read();
+  const v = raw.settingsVersion || (Object.keys(raw).length ? 1 : 2);
+  if (v >= 2) return false;
+  // v2: plainer persona (no "sir" by default) and a fast ghost by default.
+  if (store.get('userTitle') === 'sir') store.data.userTitle = '';
+  if (store.get('ghostModel') === 'gemini-pro-latest') store.data.ghostModel = 'gemini-flash-latest';
+  if (store.get('voice.pitch') === 0.95) store.data.voice.pitch = 1.0;
+  store.data.settingsVersion = 2;
+  store.save();
+  return true;
+}
+
+module.exports = { JsonStore, deepMerge, DEFAULT_SETTINGS, migrateSettings };

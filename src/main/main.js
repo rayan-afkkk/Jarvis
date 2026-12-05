@@ -6,12 +6,13 @@ const {
 const path = require('path');
 const fs = require('fs');
 
-const { JsonStore, DEFAULT_SETTINGS } = require('./store');
+const { JsonStore, DEFAULT_SETTINGS, migrateSettings } = require('./store');
 const { Gemini } = require('./gemini');
 const { Assistant } = require('./assistant');
-const { createTools } = require('./tools');
+const { createTools, addLesson } = require('./tools');
 const { Scheduler } = require('./scheduler');
 const { GhostAgent } = require('./ghost');
+const { Tts, chunkText, GEMINI_VOICES, DEFAULT_STYLE } = require('./tts');
 const weather = require('./weather');
 const platform = require('./platform');
 const { bestMatch } = require('./util/fuzzy');
@@ -23,7 +24,7 @@ const PRELOAD = path.join(__dirname, '..', 'preload', 'preload.js');
 const IS_MAC = process.platform === 'darwin';
 const IS_LINUX = process.platform === 'linux';
 const NOTCH_W = 540;
-const NOTCH_H = 340;
+const NOTCH_H = 360;
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.platform === 'win32') app.setAppUserModelId('com.rayanafkkk.jarvis');
@@ -42,6 +43,7 @@ let assistant;
 let tools;
 let scheduler;
 let ghost;
+let tts;
 let tray = null;
 let listenerWin = null;
 let notchWin = null;
@@ -56,6 +58,7 @@ const flow = {
   phase: 'idle', // idle | greet | listening | thinking | speaking | reply | menu | confirm
   collapseTimer: null,
   notchState: { mode: 'idle' },
+  turn: 0,
   confirmPending: null
 };
 
@@ -117,6 +120,7 @@ function goIdle() {
   clearCollapse();
   if (ghost && ghost.running) return; // ghost owns the notch while running
   flow.phase = 'idle';
+  flow.ghostAwaitingTask = false;
   setNotchFocusable(false);
   notch({ mode: 'idle' });
 }
@@ -142,23 +146,56 @@ function listenerCmd(msg) {
   send(listenerWin, 'listener:command', msg);
 }
 
+let speakGen = 0;
+let ttsWarned = false;
+
 function speak(text) {
   return new Promise((resolve) => {
+    text = String(text || '').trim();
     if (!text || !settings.get('voice.enabled') || !listenerWin) return resolve();
     if (speakResolve) speakResolve();
     speakResolve = resolve;
-    listenerCmd({ type: 'speak', text });
+    const gen = ++speakGen;
     // Safety net in case the voice engine never reports back.
     setTimeout(() => {
       if (speakResolve === resolve) {
         speakResolve = null;
         resolve();
       }
-    }, 4000 + text.length * 90);
+    }, 15000 + text.length * 110);
+    if (settings.get('voice.provider') === 'gemini' && getApiKey()) speakNatural(text, gen);
+    else listenerCmd({ type: 'speak', text });
   });
 }
 
+async function speakNatural(text, gen) {
+  const chunks = chunkText(text);
+  listenerCmd({ type: 'pcm-begin', gen });
+  // Synthesize every chunk at once; play them in order as they arrive.
+  const jobs = chunks.map((c) => tts.synth(c));
+  jobs.forEach((j) => j.catch(() => {}));
+  for (let i = 0; i < chunks.length; i++) {
+    let audio;
+    try {
+      audio = await jobs[i];
+    } catch (e) {
+      if (gen !== speakGen) return;
+      if (!ttsWarned) {
+        ttsWarned = true;
+        log(`Natural voice failed (${e.message}). Using the system voice for now.`);
+      }
+      if (i === 0) listenerCmd({ type: 'speak', text });
+      else listenerCmd({ type: 'pcm-end', gen });
+      return;
+    }
+    if (gen !== speakGen) return;
+    ttsWarned = false;
+    listenerCmd({ type: 'pcm', gen, data: audio.data, rate: audio.sampleRate, wav: audio.wav, last: i === chunks.length - 1 });
+  }
+}
+
 function stopSpeaking() {
+  speakGen++;
   listenerCmd({ type: 'stop-speaking' });
 }
 
@@ -220,14 +257,51 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false } = {}) {
 }
 
 const STOP_WORDS = /^(stop|cancel|never ?mind|nothing|that'?s all|no thanks|bas|kuch nahi|rehne do)[.!]?$/i;
+// "spawn ghost cursor and open notepad" -> straight to the ghost, no chat round trip.
+const GHOST_RE = /^(?:(?:hey|ok|okay|yo)[,\s]+)?(?:jarvis[,\s]+)?(?:please\s+)?(?:spawn|summon|launch|start|bring(?:\s+out)?|send(?:\s+out)?|call|use|get)\s+(?:the\s+|a\s+|my\s+)?ghost(?:\s*cursor)?\b[\s,.:;!-]*(?:(?:and|to|then|for|so)\s+)?(.*)$/i;
+
+function parseGhostCommand(text) {
+  const m = String(text || '').trim().match(GHOST_RE);
+  if (!m) return null;
+  return { task: m[1].trim().replace(/^(?:please\s+)/i, '').replace(/[.!?]+$/, '').trim() };
+}
+
+function launchGhost(task) {
+  const r = startGhost(task);
+  if (r.error) {
+    toast(r.error, 'error', '', 6000);
+    speak(r.error);
+    return { error: r.error };
+  }
+  speak('On it.');
+  return { reply: 'On it.' };
+}
 
 async function runCommand(text, source) {
+  const turn = ++flow.turn;
   clearCollapse();
   log(`You: ${text}`);
   if (STOP_WORDS.test(text.trim())) {
+    flow.ghostAwaitingTask = false;
     stopSpeaking();
     goIdle();
     return { reply: '' };
+  }
+  if (flow.ghostAwaitingTask) {
+    flow.ghostAwaitingTask = false;
+    return launchGhost(text.trim());
+  }
+  const g = settings.get('skills.ghost') !== false ? parseGhostCommand(text) : null;
+  if (g) {
+    if (g.task) return launchGhost(g.task);
+    flow.ghostAwaitingTask = true;
+    flow.phase = 'reply';
+    notch({ mode: 'reply', heard: source === 'voice' ? text : '', text: 'Ghost is ready. What should it do?' });
+    await speak('What should it do?');
+    if (!flow.ghostAwaitingTask) return { reply: '' };
+    if (source === 'voice') voiceTurn({ prompt: 'Tell the ghost…', followUp: true });
+    else collapseLater(30000);
+    return { reply: 'What should it do?' };
   }
   flow.phase = 'thinking';
   notch({ mode: 'thinking', text: source === 'voice' ? `“${text}”` : 'Thinking…' });
@@ -256,7 +330,7 @@ async function runCommand(text, source) {
   if (source === 'voice' && !ghost.running) {
     // Conversation mode: keep listening briefly for a follow-up.
     setTimeout(() => {
-      if (flow.phase === 'reply') voiceTurn({ prompt: 'Anything else?', followUp: true });
+      if (flow.phase === 'reply' && flow.turn === turn && !ghost.running) voiceTurn({ prompt: 'Anything else?', followUp: true });
     }, 1400);
   } else {
     collapseLater(Math.min(14000, 5000 + reply.length * 40));
@@ -315,10 +389,12 @@ async function onDoubleClap() {
   flow.phase = 'greet';
   log('Woke on double clap');
   const now = new Date();
-  const title = greetingFor(now, settings.get('userTitle') || 'sir');
+  const title = greetingFor(now, settings.get('userName') || settings.get('userTitle') || '');
   const w = await quickWeather();
   const reminder = nextReminderLine();
-  const line = [w ? `${w.tempC}° and ${w.condition}.` : '', reminder || 'What can I do for you?'].filter(Boolean).join(' ');
+  const cond = w ? String(w.condition).toLowerCase() : '';
+  const line = [w ? `${cond.charAt(0).toUpperCase()}${cond.slice(1)} in ${w.place.split(',')[0]}.` : '', reminder || "What's up?"].filter(Boolean).join(' ');
+  const spoken = [title, w ? `${w.tempC} degrees and ${cond}.` : '', reminder || "What's up?"].filter(Boolean).join(' ');
   notch({
     mode: 'greet',
     title,
@@ -326,7 +402,7 @@ async function onDoubleClap() {
     temp: w ? `${w.tempC}°` : '',
     line
   });
-  await speak(`${title} ${line}`);
+  await speak(spoken);
   if (flow.phase === 'greet') voiceTurn({ prompt: 'Listening…', followUp: true });
 }
 
@@ -445,10 +521,14 @@ const overlay = {
   async moveTo(x, y) {
     const b = overlayWin.getBounds();
     const from = this.pos || { x, y };
-    const ms = Math.round(Math.max(250, Math.min(750, Math.hypot(x - from.x, y - from.y) * 0.7)));
+    // Quick glide: ~160 ms for short hops, at most ~420 ms across the screen.
+    const ms = Math.round(Math.max(160, Math.min(420, 120 + Math.hypot(x - from.x, y - from.y) * 0.22)));
     send(overlayWin, 'overlay:cmd', { type: 'move', x: x - b.x, y: y - b.y, ms });
     this.pos = { x, y };
-    await new Promise((r) => setTimeout(r, ms + 40));
+    await new Promise((r) => setTimeout(r, ms));
+  },
+  think(on) {
+    if (overlayWin && !overlayWin.isDestroyed()) send(overlayWin, 'overlay:cmd', { type: 'think', on: !!on });
   },
   pulse(x, y) {
     const b = overlayWin.getBounds();
@@ -463,16 +543,41 @@ async function captureScreen() {
   const d = screen.getPrimaryDisplay();
   const physW = Math.round(d.size.width * d.scaleFactor);
   const physH = Math.round(d.size.height * d.scaleFactor);
-  const targetW = Math.min(1440, physW);
+  const targetW = Math.min(1280, physW);
   const targetH = Math.round((physH / physW) * targetW);
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: targetW, height: targetH } });
   const src = sources.find((s) => String(s.display_id) === String(d.id)) || sources[0];
   if (!src) throw new Error('Could not capture the screen.');
-  return { jpegBase64: src.thumbnail.toJPEG(72).toString('base64'), bounds: d.bounds, scaleFactor: d.scaleFactor };
+  return { jpegBase64: src.thumbnail.toJPEG(70).toString('base64'), bounds: d.bounds, scaleFactor: d.scaleFactor };
+}
+
+/** Clickable elements of the active window, mapped onto the screenshot's 0-1000 grid (Windows only). */
+async function ghostElements(shot) {
+  const r = await platform.uiElements();
+  if (!r) return null;
+  const b = shot.bounds;
+  const sf = shot.scaleFactor || 1;
+  const items = [];
+  for (const e of r.items || []) {
+    const cx = (e.l + e.w / 2) / sf;
+    const cy = (e.t + e.h / 2) / sf;
+    if (cx < b.x || cy < b.y || cx > b.x + b.width || cy > b.y + b.height) continue;
+    items.push({
+      id: items.length + 1,
+      type: e.type,
+      name: e.name,
+      x: Math.round(((cx - b.x) / b.width) * 1000),
+      y: Math.round(((cy - b.y) / b.height) * 1000),
+      sx: Math.round(cx),
+      sy: Math.round(cy)
+    });
+  }
+  return { title: r.title, items };
 }
 
 function startGhost(task) {
   if (ghost.running) return { error: 'The ghost cursor is already busy with another task.' };
+  flow.turn++; // cancels any pending follow-up listening
   if (IS_MAC) {
     if (!systemPreferences.isTrustedAccessibilityClient(true)) {
       return { error: 'macOS needs Accessibility permission for Jarvis (System Settings › Privacy & Security › Accessibility). I opened the prompt.' };
@@ -667,11 +772,20 @@ function applyLoginItem() {
   app.setLoginItemSettings({ openAtLogin: !!settings.get('startAtLogin'), openAsHidden: true });
 }
 
+function notchConfig() {
+  const pref = settings.get('notchStyle');
+  return {
+    accent: settings.get('accent'),
+    micOn: micReady && settings.get('wake.clap'),
+    style: pref === 'notch' || pref === 'island' ? pref : IS_MAC ? 'notch' : 'island'
+  };
+}
+
 function applySettings() {
   registerHotkey();
   applyLoginItem();
   sendListenerConfig();
-  send(notchWin, 'notch:config', { accent: settings.get('accent'), micOn: micReady && settings.get('wake.clap') });
+  send(notchWin, 'notch:config', notchConfig());
   rebuildTray();
   pushCenterState();
 }
@@ -689,6 +803,10 @@ function centerState() {
     reminders: scheduler.list(),
     activity: data.get('activity') || [],
     voices,
+    geminiVoices: GEMINI_VOICES,
+    defaultStyle: DEFAULT_STYLE,
+    ttsModel: tts.model || '',
+    lessons: data.get('ghostLessons') || [],
     uptimeMs: Date.now() - startedAt,
     version: app.getVersion(),
     platform: process.platform,
@@ -753,7 +871,7 @@ function wireIpc() {
     }
   });
 
-  ipcMain.on('notch:ready', () => send(notchWin, 'notch:config', { accent: settings.get('accent'), micOn: micReady && settings.get('wake.clap') }));
+  ipcMain.on('notch:ready', () => send(notchWin, 'notch:config', notchConfig()));
   ipcMain.on('notch:interactive', (_e, on) => {
     if (!IS_LINUX && notchWin) notchWin.setIgnoreMouseEvents(!on, { forward: true });
   });
@@ -854,11 +972,22 @@ function wireIpc() {
     data.set('memories', (data.get('memories') || []).filter((m) => m.id !== id));
     return centerState();
   });
+  ipcMain.handle('center:lesson-add', (_e, text) => {
+    addLesson(data, text, 'user');
+    return centerState();
+  });
+  ipcMain.handle('center:lesson-delete', (_e, id) => {
+    data.set('ghostLessons', (data.get('ghostLessons') || []).filter((l) => l.id !== id));
+    return centerState();
+  });
   ipcMain.handle('center:reminder-cancel', (_e, id) => {
     scheduler.cancel({ id });
     return centerState();
   });
-  ipcMain.on('center:test-voice', () => listenerCmd({ type: 'test-voice', text: `Good to meet you, ${settings.get('userTitle') || 'sir'}. This is my voice.` }));
+  ipcMain.on('center:test-voice', () => {
+    stopSpeaking();
+    speak("Hey. This is how I'll sound. Say the word and I'll get things done.");
+  });
   ipcMain.on('center:meter', (_e, on) => listenerCmd({ type: 'meter', on: !!on }));
   ipcMain.on('center:quit', () => app.quit());
 }
@@ -868,9 +997,11 @@ app.whenReady().then(async () => {
   if (IS_MAC && app.dock) app.dock.hide();
   const userData = app.getPath('userData');
   settings = new JsonStore(path.join(userData, 'settings.json'), DEFAULT_SETTINGS);
+  migrateSettings(settings);
   data = new JsonStore(path.join(userData, 'data.json'), { memories: [], reminders: [], activity: [] });
 
   gemini = new Gemini(getApiKey);
+  tts = new Tts(gemini, settings);
   scheduler = new Scheduler(data, async (r, lateMs) => {
     log(`${r.kind === 'timer' ? 'Timer' : 'Reminder'}: ${r.text}`);
     if (Notification.isSupported()) new Notification({ title: r.kind === 'timer' ? 'Timer done' : 'Reminder', body: r.text, silent: true }).show();
@@ -878,7 +1009,7 @@ app.whenReady().then(async () => {
     clearCollapse();
     flow.phase = 'reply';
     notch({ mode: 'reminder', kind: r.kind, text: r.text });
-    await speak(`${r.kind === 'timer' ? 'Time is up' : 'Reminder'}${lateMs > 120000 ? ', a bit late' : ''}: ${r.text}`);
+    await speak(`${r.kind === 'timer' ? "Time's up" : 'Reminder'}${lateMs > 120000 ? ', a bit late' : ''}: ${r.text}`);
     collapseLater(20000);
   });
 
@@ -925,6 +1056,15 @@ app.whenReady().then(async () => {
     confirm,
     openExternal: (u) => shell.openExternal(u),
     getCursor: () => screen.getCursorScreenPoint(),
+    elements: ghostElements,
+    lessons: () => data.get('ghostLessons') || [],
+    learn: (tip) => {
+      const t = addLesson(data, tip, 'auto');
+      if (t) {
+        log(`Ghost learned: ${t}`);
+        pushCenterState();
+      }
+    },
     onStatus: (s) => {
       if (s.phase === 'start' || s.phase === 'thinking' || s.phase === 'acting') {
         if (flow.phase !== 'confirm') notch({ mode: 'ghost', step: s.step, max: s.max, note: s.note });
@@ -940,6 +1080,8 @@ app.whenReady().then(async () => {
   wireIpc();
   createListener();
   createNotch();
+  // Build the ghost overlay now (hidden) so spawning the ghost is instant.
+  setTimeout(() => ensureOverlay(), 1500);
   rebuildTray = createTray();
   applySettings();
   scheduler.start();

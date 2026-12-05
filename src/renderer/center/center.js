@@ -96,6 +96,7 @@
 
     renderRoutines();
     renderMemory();
+    renderLessons();
     renderSettings();
   }
 
@@ -234,6 +235,23 @@
         : [el('li', { class: 'empty', text: 'Nothing remembered yet.' })])
     );
   }
+  function renderLessons() {
+    const list = S.lessons || [];
+    $('lessonList').replaceChildren(
+      ...(list.length
+        ? [...list].reverse().map((l) =>
+            el('li', {}, el('span', { text: l.text }), el('span', { class: 'tag', text: l.source === 'user' ? 'taught' : 'learned' }), el('button', { class: 'x', text: 'Remove', onclick: () => api.invoke('center:lesson-delete', l.id).then(render) }))
+          )
+        : [el('li', { class: 'empty', text: 'No tips yet. The ghost learns as it works.' })])
+    );
+  }
+  $('lessonForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = $('lessonInput').value.trim();
+    if (!v) return;
+    $('lessonInput').value = '';
+    api.invoke('center:lesson-add', v).then(render);
+  });
   $('memForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const v = $('memInput').value.trim();
@@ -250,10 +268,25 @@
     };
     fill('chatModel', get('chatModel'));
     fill('ghostModel', get('ghostModel'));
+    fill('ghostSmartModel', get('ghostSmartModel'));
+    fill('voiceStyle', get('voice.style'));
+    $('voiceStyle').placeholder = S.defaultStyle || '';
+    const provider = get('voice.provider') || 'gemini';
+    $('voiceProvider').value = provider;
+    $('geminiVoiceField').hidden = provider !== 'gemini';
+    $('styleField').hidden = provider !== 'gemini';
+    $('systemVoiceField').hidden = provider === 'gemini';
+    const gv = $('geminiVoice');
+    if (gv.options.length !== (S.geminiVoices || []).length) {
+      gv.replaceChildren(...(S.geminiVoices || []).map(([name, desc]) => el('option', { value: name, text: `${name} · ${desc}` })));
+    }
+    gv.value = get('voice.geminiVoice') || 'Charon';
+    $('ttsInfo').textContent = provider === 'gemini' && S.ttsModel ? `Model: ${S.ttsModel}` : '';
     fill('userTitle', get('userTitle'));
     fill('userName', get('userName'));
     fill('city', get('city'));
     fill('hotkey', get('wake.hotkey'));
+    $('notchStyle').value = get('notchStyle') || 'auto';
     fill('ghostSteps', get('safety.ghostMaxSteps'));
     $('voiceRate').value = Math.round((get('voice.rate') || 1) * 100);
     $('rateVal').textContent = `${$('voiceRate').value}%`;
@@ -261,7 +294,7 @@
     const vs = $('voiceName');
     const current = get('voice.name') || '';
     if (vs.options.length - 1 !== S.voices.length) {
-      vs.replaceChildren(el('option', { value: '', text: 'Automatic (British if available)' }), ...S.voices.map((v) => el('option', { value: v.name, text: `${v.name} (${v.lang})` })));
+      vs.replaceChildren(el('option', { value: '', text: 'Automatic' }), ...S.voices.map((v) => el('option', { value: v.name, text: `${v.name} (${v.lang})` })));
     }
     vs.value = current;
     $('accents').replaceChildren(
@@ -277,9 +310,14 @@
     $(id).addEventListener('change', () => save(setPath(path, transform($(id).value))));
   bindText('chatModel', 'chatModel');
   bindText('ghostModel', 'ghostModel');
+  bindText('ghostSmartModel', 'ghostSmartModel');
+  bindText('voiceStyle', 'voice.style');
+  $('voiceProvider').addEventListener('change', () => save({ voice: { provider: $('voiceProvider').value } }));
+  $('geminiVoice').addEventListener('change', () => save({ voice: { geminiVoice: $('geminiVoice').value } }).then(() => api.send('center:test-voice')));
   bindText('userTitle', 'userTitle');
   bindText('userName', 'userName');
   bindText('hotkey', 'wake.hotkey');
+  $('notchStyle').addEventListener('change', () => save({ notchStyle: $('notchStyle').value }));
   bindText('ghostSteps', 'safety.ghostMaxSteps', (v) => Math.max(5, Math.min(80, Number(v) || 30)));
   $('city').addEventListener('change', () => save({ city: $('city').value.trim(), location: null }));
   $('voiceName').addEventListener('change', () => save({ voice: { name: $('voiceName').value } }));

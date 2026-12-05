@@ -1,7 +1,7 @@
 /* Hidden, always-running window: owns the microphone and the voice.
    - idle: watches for a double clap (audio never leaves the laptop in this mode)
    - recording: captures one spoken command, stops on silence, sends WAV to main
-   - speech: speaks replies with the OS voice */
+   - speech: plays the natural Gemini voice (PCM from main), or the OS voice as a fallback */
 (() => {
   'use strict';
   const api = window.jarvis;
@@ -215,6 +215,71 @@
     }
   }
 
+  // ---------- Natural voice: PCM chunks streamed from main ----------
+  const pcm = { gen: 0, sources: [], nextAt: 0, pending: 0, lastQueued: false, started: false };
+
+  function pcmReset(gen) {
+    for (const s of pcm.sources) {
+      try {
+        s.onended = null;
+        s.stop();
+      } catch {}
+    }
+    Object.assign(pcm, { gen, sources: [], nextAt: 0, pending: 0, lastQueued: false, started: false });
+  }
+
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  async function pcmChunk(msg) {
+    if (msg.gen !== pcm.gen || !state.ctx) return;
+    const ctx = state.ctx;
+    if (ctx.state === 'suspended') await ctx.resume();
+    let buffer;
+    const bytes = b64ToBytes(msg.data);
+    if (msg.wav) {
+      buffer = await ctx.decodeAudioData(bytes.buffer);
+    } else {
+      const samples = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+      buffer = ctx.createBuffer(1, samples.length, msg.rate || 24000);
+      const ch = buffer.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) ch[i] = samples[i] / 32768;
+      // 8 ms fade in/out removes clicks between chunks.
+      const f = Math.min(Math.floor(buffer.sampleRate * 0.008), Math.floor(ch.length / 2));
+      for (let i = 0; i < f; i++) {
+        ch[i] *= i / f;
+        ch[ch.length - 1 - i] *= i / f;
+      }
+    }
+    if (msg.gen !== pcm.gen) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = state.config.voice.rate || 1;
+    src.connect(ctx.destination);
+    const at = Math.max(ctx.currentTime + 0.03, pcm.nextAt);
+    src.start(at);
+    pcm.nextAt = at + buffer.duration / src.playbackRate.value + 0.06;
+    pcm.sources.push(src);
+    pcm.pending++;
+    if (msg.last) pcm.lastQueued = true;
+    if (!pcm.started) {
+      pcm.started = true;
+      state.speaking = true;
+      emit('speak-start');
+    }
+    src.onended = () => {
+      pcm.pending--;
+      if (pcm.lastQueued && pcm.pending <= 0 && msg.gen === pcm.gen) {
+        state.speaking = false;
+        setTimeout(() => emit('speak-end'), 200);
+      }
+    };
+  }
+
   // ---------- Commands from main ----------
   api.on('listener:command', (msg) => {
     switch (msg.type) {
@@ -231,8 +296,32 @@
       case 'speak':
         speak(msg.text);
         break;
-      case 'stop-speaking':
+      case 'stop-speaking': {
+        const wasPlaying = pcm.started && (pcm.pending > 0 || !pcm.lastQueued);
+        pcmReset(pcm.gen + 1);
+        if (wasPlaying) {
+          state.speaking = false;
+          emit('speak-end');
+        }
         stopSpeaking();
+        break;
+      }
+      case 'pcm-begin':
+        stopSpeaking(true);
+        pcmReset(msg.gen);
+        break;
+      case 'pcm':
+        pcmChunk(msg).catch((e) => emit('error', { message: `Voice playback failed: ${e.message}` }));
+        break;
+      case 'pcm-end':
+        // Nothing more is coming for this generation (e.g. synthesis failed midway).
+        if (msg.gen === pcm.gen) {
+          pcm.lastQueued = true;
+          if (pcm.pending <= 0) {
+            state.speaking = false;
+            emit('speak-end');
+          }
+        }
         break;
       case 'meter':
         state.meter = !!msg.on;
