@@ -1,0 +1,986 @@
+'use strict';
+const {
+  app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, session, shell, clipboard,
+  desktopCapturer, safeStorage, systemPreferences, Notification, nativeImage
+} = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const { JsonStore, DEFAULT_SETTINGS } = require('./store');
+const { Gemini } = require('./gemini');
+const { Assistant } = require('./assistant');
+const { createTools } = require('./tools');
+const { Scheduler } = require('./scheduler');
+const { GhostAgent } = require('./ghost');
+const weather = require('./weather');
+const platform = require('./platform');
+const { bestMatch } = require('./util/fuzzy');
+const { classifyYesNo, greetingFor } = require('./util/phrases');
+
+const ASSETS = path.join(__dirname, '..', 'assets');
+const R = (...p) => path.join(__dirname, '..', 'renderer', ...p);
+const PRELOAD = path.join(__dirname, '..', 'preload', 'preload.js');
+const IS_MAC = process.platform === 'darwin';
+const IS_LINUX = process.platform === 'linux';
+const NOTCH_W = 540;
+const NOTCH_H = 340;
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+if (process.platform === 'win32') app.setAppUserModelId('com.rayanafkkk.jarvis');
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showCenter());
+}
+
+// ---------- State ----------
+let settings;
+let data;
+let gemini;
+let assistant;
+let tools;
+let scheduler;
+let ghost;
+let tray = null;
+let listenerWin = null;
+let notchWin = null;
+let overlayWin = null;
+let centerWin = null;
+let quitting = false;
+let micReady = false;
+let voices = [];
+const startedAt = Date.now();
+
+const flow = {
+  phase: 'idle', // idle | greet | listening | thinking | speaking | reply | menu | confirm
+  collapseTimer: null,
+  notchState: { mode: 'idle' },
+  confirmPending: null
+};
+
+// ---------- Helpers ----------
+function getApiKey() {
+  const enc = settings.get('apiKeyEnc');
+  if (enc && safeStorage.isEncryptionAvailable()) {
+    try {
+      return safeStorage.decryptString(Buffer.from(enc, 'base64'));
+    } catch {
+      return '';
+    }
+  }
+  return settings.get('apiKeyPlain') || process.env.GEMINI_API_KEY || '';
+}
+
+function setApiKey(key) {
+  if (safeStorage.isEncryptionAvailable()) {
+    settings.patch({ apiKeyEnc: safeStorage.encryptString(key).toString('base64'), apiKeyPlain: '' });
+  } else {
+    settings.patch({ apiKeyPlain: key, apiKeyEnc: '' });
+  }
+}
+
+function send(win, channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function log(text) {
+  const list = data.get('activity') || [];
+  list.push({ t: Date.now(), text: String(text).slice(0, 300) });
+  data.set('activity', list.slice(-200));
+  pushCenterState();
+}
+
+let centerPushTimer = null;
+function pushCenterState() {
+  if (!centerWin || centerWin.isDestroyed()) return;
+  clearTimeout(centerPushTimer);
+  centerPushTimer = setTimeout(() => send(centerWin, 'center:update', centerState()), 150);
+}
+
+function notch(state) {
+  flow.notchState = state;
+  send(notchWin, 'notch:state', state);
+}
+
+function clearCollapse() {
+  if (flow.collapseTimer) clearTimeout(flow.collapseTimer);
+  flow.collapseTimer = null;
+}
+
+function collapseLater(ms) {
+  clearCollapse();
+  flow.collapseTimer = setTimeout(() => goIdle(), ms);
+}
+
+function goIdle() {
+  clearCollapse();
+  if (ghost && ghost.running) return; // ghost owns the notch while running
+  flow.phase = 'idle';
+  setNotchFocusable(false);
+  notch({ mode: 'idle' });
+}
+
+function toast(text, kind = 'ok', meta = '', ms = 3200) {
+  if (ghost && ghost.running && kind !== 'error') return;
+  notch({ mode: 'toast', text, kind, meta });
+  collapseLater(ms);
+}
+
+function setNotchFocusable(on) {
+  if (!notchWin || notchWin.isDestroyed()) return;
+  if (!IS_LINUX) notchWin.setFocusable(on);
+  if (on) notchWin.focus();
+  else if (notchWin.isFocused()) notchWin.blur();
+}
+
+// ---------- Voice I/O via the listener window ----------
+let speakResolve = null;
+let listenResolve = null;
+
+function listenerCmd(msg) {
+  send(listenerWin, 'listener:command', msg);
+}
+
+function speak(text) {
+  return new Promise((resolve) => {
+    if (!text || !settings.get('voice.enabled') || !listenerWin) return resolve();
+    if (speakResolve) speakResolve();
+    speakResolve = resolve;
+    listenerCmd({ type: 'speak', text });
+    // Safety net in case the voice engine never reports back.
+    setTimeout(() => {
+      if (speakResolve === resolve) {
+        speakResolve = null;
+        resolve();
+      }
+    }, 4000 + text.length * 90);
+  });
+}
+
+function stopSpeaking() {
+  listenerCmd({ type: 'stop-speaking' });
+}
+
+function listen(waitSeconds) {
+  return new Promise((resolve) => {
+    if (!micReady) return resolve(null);
+    if (listenResolve) listenResolve(null);
+    listenResolve = resolve;
+    listenerCmd({ type: 'record', waitSeconds });
+  });
+}
+
+function cancelListen() {
+  listenerCmd({ type: 'cancel-record' });
+  if (listenResolve) {
+    const r = listenResolve;
+    listenResolve = null;
+    r(null);
+  }
+}
+
+async function transcribe(wav) {
+  const buf = Buffer.from(wav instanceof ArrayBuffer ? new Uint8Array(wav) : wav);
+  return gemini.transcribe(settings.get('transcribeModel') || settings.get('chatModel'), buf.toString('base64'));
+}
+
+// ---------- Conversation flow ----------
+async function voiceTurn({ prompt = 'Listening…', followUp = false } = {}) {
+  if (!getApiKey()) {
+    toast('Add your Gemini API key first', 'error');
+    showCenter('settings');
+    return;
+  }
+  clearCollapse();
+  flow.phase = 'listening';
+  stopSpeaking();
+  notch({ mode: 'listening', text: prompt });
+  const rec = await listen(followUp ? settings.get('wake.followUpSeconds') : 8);
+  if (flow.phase !== 'listening') return; // something else took over
+  if (!rec) {
+    goIdle();
+    return;
+  }
+  flow.phase = 'thinking';
+  notch({ mode: 'thinking', text: 'Understanding…' });
+  let text = '';
+  try {
+    text = await transcribe(rec.wav);
+  } catch (e) {
+    log(`Transcription failed: ${e.message}`);
+    toast(e.message, 'error', '', 5000);
+    return;
+  }
+  if (!text) {
+    toast("Didn't catch that", 'error');
+    return;
+  }
+  await runCommand(text, 'voice');
+}
+
+const STOP_WORDS = /^(stop|cancel|never ?mind|nothing|that'?s all|no thanks|bas|kuch nahi|rehne do)[.!]?$/i;
+
+async function runCommand(text, source) {
+  clearCollapse();
+  log(`You: ${text}`);
+  if (STOP_WORDS.test(text.trim())) {
+    stopSpeaking();
+    goIdle();
+    return { reply: '' };
+  }
+  flow.phase = 'thinking';
+  notch({ mode: 'thinking', text: source === 'voice' ? `“${text}”` : 'Thinking…' });
+  let res;
+  try {
+    res = await assistant.handle(text, { source });
+  } catch (e) {
+    log(`Error: ${e.message}`);
+    toast(e.message, 'error', '', 6000);
+    return { error: e.message };
+  }
+  if (res.cancelled) return { reply: '' };
+  const reply = res.reply || '';
+  if (reply) log(`Jarvis: ${reply}`);
+
+  if (ghost.running) {
+    // The ghost owns the notch now; just say the short acknowledgement.
+    await speak(reply);
+    return { reply };
+  }
+
+  flow.phase = 'reply';
+  notch({ mode: 'reply', heard: source === 'voice' ? text : '', text: reply || 'Done.' });
+  await speak(reply);
+  if (flow.phase !== 'reply') return { reply };
+  if (source === 'voice' && !ghost.running) {
+    // Conversation mode: keep listening briefly for a follow-up.
+    setTimeout(() => {
+      if (flow.phase === 'reply') voiceTurn({ prompt: 'Anything else?', followUp: true });
+    }, 1400);
+  } else {
+    collapseLater(Math.min(14000, 5000 + reply.length * 40));
+  }
+  return { reply };
+}
+
+let weatherCache = { at: 0, value: null };
+async function quickWeather() {
+  if (Date.now() - weatherCache.at < 15 * 60 * 1000) return weatherCache.value;
+  try {
+    let loc = settings.get('location');
+    if (!loc && settings.get('city')) {
+      loc = await weather.geocode(settings.get('city'));
+      settings.set('location', loc);
+    }
+    if (!loc) return null;
+    const w = await Promise.race([weather.forecast(loc), new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 2500))]);
+    weatherCache = { at: Date.now(), value: w };
+    return w;
+  } catch {
+    return null;
+  }
+}
+
+function nextReminderLine() {
+  const next = scheduler.list()[0];
+  if (!next) return '';
+  const d = new Date(next.at);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  if (!sameDay) return '';
+  return `Next up: ${next.text} at ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
+}
+
+async function briefingText() {
+  const w = await quickWeather();
+  const now = new Date();
+  const parts = [`It's ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} on ${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}.`];
+  if (w) parts.push(`It's ${w.tempC} degrees and ${w.condition} in ${w.place.split(',')[0]}, with a high of ${w.todayHighC}.`);
+  const today = scheduler.list().filter((r) => new Date(r.at).toDateString() === now.toDateString());
+  if (today.length) parts.push(`You have ${today.length} reminder${today.length > 1 ? 's' : ''} today, starting with ${today[0].text}.`);
+  else parts.push('Nothing scheduled for the rest of today.');
+  return parts.join(' ');
+}
+
+async function onDoubleClap() {
+  send(centerWin, 'center:clap', 'double');
+  if (ghost.running || ['listening', 'thinking', 'confirm'].includes(flow.phase)) return;
+  if (!getApiKey()) {
+    toast('Clap heard. Add your Gemini key to start', 'error', '', 5000);
+    showCenter('settings');
+    return;
+  }
+  stopSpeaking();
+  clearCollapse();
+  flow.phase = 'greet';
+  log('Woke on double clap');
+  const now = new Date();
+  const title = greetingFor(now, settings.get('userTitle') || 'sir');
+  const w = await quickWeather();
+  const reminder = nextReminderLine();
+  const line = [w ? `${w.tempC}° and ${w.condition}.` : '', reminder || 'What can I do for you?'].filter(Boolean).join(' ');
+  notch({
+    mode: 'greet',
+    title,
+    sub: `Double clap · ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
+    temp: w ? `${w.tempC}°` : '',
+    line
+  });
+  await speak(`${title} ${line}`);
+  if (flow.phase === 'greet') voiceTurn({ prompt: 'Listening…', followUp: true });
+}
+
+// ---------- Confirmations (buttons or voice) ----------
+function confirm(question) {
+  return new Promise((resolve) => {
+    const prevPhase = flow.phase;
+    const prevNotch = flow.notchState;
+    clearCollapse();
+    flow.phase = 'confirm';
+    notch({ mode: 'confirm', question });
+    log(`Asked: ${question}`);
+    let settled = false;
+    const finish = (yes, how) => {
+      if (settled) return;
+      settled = true;
+      flow.confirmPending = null;
+      clearTimeout(timer);
+      cancelListen();
+      log(`Answer: ${yes ? 'yes' : 'no'} (${how})`);
+      flow.phase = prevPhase === 'confirm' ? 'idle' : prevPhase;
+      if (ghost.running) notch(prevNotch.mode === 'ghost' ? prevNotch : { mode: 'ghost', note: 'Continuing' });
+      else notch({ mode: 'thinking', text: yes ? 'On it…' : 'Cancelled' });
+      resolve(yes);
+    };
+    flow.confirmPending = finish;
+    const timer = setTimeout(() => finish(false, 'timeout'), 45000);
+    // Voice answer in parallel with the buttons.
+    (async () => {
+      await speak(question);
+      for (let attempt = 0; attempt < 2 && !settled; attempt++) {
+        const rec = await listen(10);
+        if (settled || !rec) continue;
+        try {
+          const t = await transcribe(rec.wav);
+          const verdict = classifyYesNo(t);
+          if (verdict !== null) return finish(verdict, `voice: "${t}"`);
+        } catch {}
+      }
+    })();
+  });
+}
+
+// ---------- Routines ----------
+async function runRoutine(name, { fromModel = false } = {}) {
+  const routines = settings.get('routines') || [];
+  const match = routines.find((r) => r.id === name) || (bestMatch(name, routines, (r) => r.name) || {}).item;
+  if (!match) return { error: `No routine called "${name}". Available: ${routines.map((r) => r.name).join(', ') || 'none'}` };
+  log(`Routine: ${match.name}`);
+  const results = [];
+  const said = [];
+  for (const step of match.steps || []) {
+    if (step.tool === 'say') {
+      if (fromModel) said.push(step.args.text);
+      else await speak(step.args.text);
+      continue;
+    }
+    if (step.tool === 'briefing') {
+      const b = await briefingText();
+      if (fromModel) said.push(b);
+      else await speak(b);
+      continue;
+    }
+    results.push({ step: step.tool, result: await tools.run(step.tool, step.args || {}) });
+  }
+  if (!fromModel) toast(`${match.name} done`, 'ok', `${(match.steps || []).length} steps`);
+  return { ran: match.name, results, sayToUser: said.join(' ') || undefined };
+}
+
+// ---------- Ghost ----------
+function ensureOverlay() {
+  const d = screen.getPrimaryDisplay();
+  if (!overlayWin || overlayWin.isDestroyed()) {
+    overlayWin = new BrowserWindow({
+      ...d.bounds,
+      transparent: true,
+      frame: false,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      show: false,
+      alwaysOnTop: true,
+      webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true }
+    });
+    overlayWin.setAlwaysOnTop(true, 'screen-saver');
+    overlayWin.setIgnoreMouseEvents(true);
+    overlayWin.setContentProtection(true);
+    if (IS_MAC) overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    overlayWin.loadFile(R('overlay', 'index.html'));
+  } else {
+    overlayWin.setBounds(d.bounds);
+  }
+  return { win: overlayWin, bounds: d.bounds };
+}
+
+const overlay = {
+  show() {
+    const { win, bounds } = ensureOverlay();
+    const c = screen.getCursorScreenPoint();
+    const go = () => {
+      win.showInactive();
+      send(win, 'overlay:cmd', { type: 'show', accent: settings.get('accent'), x: c.x - bounds.x, y: c.y - bounds.y });
+    };
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go);
+    else go();
+    this.pos = c;
+  },
+  hide() {
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      send(overlayWin, 'overlay:cmd', { type: 'hide' });
+      setTimeout(() => overlayWin && !overlayWin.isDestroyed() && overlayWin.hide(), 450);
+    }
+  },
+  async moveTo(x, y) {
+    const b = overlayWin.getBounds();
+    const from = this.pos || { x, y };
+    const ms = Math.round(Math.max(250, Math.min(750, Math.hypot(x - from.x, y - from.y) * 0.7)));
+    send(overlayWin, 'overlay:cmd', { type: 'move', x: x - b.x, y: y - b.y, ms });
+    this.pos = { x, y };
+    await new Promise((r) => setTimeout(r, ms + 40));
+  },
+  pulse(x, y) {
+    const b = overlayWin.getBounds();
+    send(overlayWin, 'overlay:cmd', { type: 'pulse', x: x - b.x, y: y - b.y });
+  },
+  setLabel(text) {
+    send(overlayWin, 'overlay:cmd', { type: 'label', text });
+  }
+};
+
+async function captureScreen() {
+  const d = screen.getPrimaryDisplay();
+  const physW = Math.round(d.size.width * d.scaleFactor);
+  const physH = Math.round(d.size.height * d.scaleFactor);
+  const targetW = Math.min(1440, physW);
+  const targetH = Math.round((physH / physW) * targetW);
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: targetW, height: targetH } });
+  const src = sources.find((s) => String(s.display_id) === String(d.id)) || sources[0];
+  if (!src) throw new Error('Could not capture the screen.');
+  return { jpegBase64: src.thumbnail.toJPEG(72).toString('base64'), bounds: d.bounds, scaleFactor: d.scaleFactor };
+}
+
+function startGhost(task) {
+  if (ghost.running) return { error: 'The ghost cursor is already busy with another task.' };
+  if (IS_MAC) {
+    if (!systemPreferences.isTrustedAccessibilityClient(true)) {
+      return { error: 'macOS needs Accessibility permission for Jarvis (System Settings › Privacy & Security › Accessibility). I opened the prompt.' };
+    }
+    if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+      shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    }
+  }
+  log(`Ghost started: ${task}`);
+  globalShortcut.register('Escape', () => ghost.stop('Stopped. You pressed Escape.'));
+  clearCollapse();
+  ghost
+    .run(task)
+    .then(async (r) => {
+      globalShortcut.unregister('Escape');
+      log(`Ghost ${r.success ? 'finished' : 'stopped'}: ${r.summary}`);
+      flow.phase = 'reply';
+      notch({ mode: 'toast', text: r.success ? 'Ghost finished' : 'Ghost stopped', kind: r.success ? 'ok' : 'error', meta: '' });
+      await speak(r.summary);
+      notch({ mode: 'reply', heard: '', text: r.summary });
+      collapseLater(8000);
+    })
+    .catch((e) => {
+      globalShortcut.unregister('Escape');
+      log(`Ghost error: ${e.message}`);
+      toast(e.message, 'error', '', 5000);
+    });
+  return { started: true, note: 'The ghost cursor is now doing the task on screen. Tell the user in a few words that you are on it.' };
+}
+
+// ---------- Windows ----------
+function placeNotch() {
+  if (!notchWin) return;
+  const d = screen.getPrimaryDisplay();
+  notchWin.setBounds({ x: Math.round(d.bounds.x + (d.bounds.width - NOTCH_W) / 2), y: d.bounds.y, width: NOTCH_W, height: NOTCH_H });
+}
+
+function createNotch() {
+  notchWin = new BrowserWindow({
+    width: NOTCH_W,
+    height: NOTCH_H,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    focusable: IS_LINUX,
+    show: false,
+    alwaysOnTop: true,
+    enableLargerThanScreen: true,
+    type: IS_MAC ? 'panel' : undefined,
+    webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true }
+  });
+  notchWin.setAlwaysOnTop(true, 'screen-saver');
+  notchWin.setContentProtection(true);
+  if (IS_MAC) notchWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (!IS_LINUX) notchWin.setIgnoreMouseEvents(true, { forward: true });
+  placeNotch();
+  notchWin.loadFile(R('notch', 'index.html'));
+  notchWin.once('ready-to-show', () => notchWin.showInactive());
+  notchWin.on('blur', () => {
+    if (flow.phase === 'menu') goIdle();
+  });
+}
+
+function createListener() {
+  listenerWin = new BrowserWindow({
+    show: false,
+    width: 300,
+    height: 200,
+    skipTaskbar: true,
+    webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, backgroundThrottling: false }
+  });
+  listenerWin.loadFile(R('listener', 'index.html'));
+  listenerWin.webContents.on('did-finish-load', () => sendListenerConfig());
+  listenerWin.webContents.on('render-process-gone', () => {
+    micReady = false;
+    setTimeout(() => !quitting && listenerWin.reload(), 1500);
+  });
+}
+
+function sendListenerConfig() {
+  listenerCmd({
+    type: 'config',
+    config: {
+      clap: !!settings.get('wake.clap'),
+      sensitivity: settings.get('wake.clapSensitivity'),
+      followUpSeconds: settings.get('wake.followUpSeconds'),
+      voice: settings.get('voice')
+    }
+  });
+}
+
+function showCenter(tab) {
+  if (!centerWin || centerWin.isDestroyed()) {
+    centerWin = new BrowserWindow({
+      width: 1180,
+      height: 820,
+      minWidth: 760,
+      minHeight: 560,
+      show: false,
+      title: 'Jarvis',
+      backgroundColor: '#0B0B0C',
+      autoHideMenuBar: true,
+      icon: path.join(ASSETS, 'icon.png'),
+      webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true }
+    });
+    centerWin.loadFile(R('center', 'index.html'));
+    centerWin.once('ready-to-show', () => {
+      centerWin.show();
+      if (tab) send(centerWin, 'center:goto', tab);
+    });
+    centerWin.on('close', (e) => {
+      if (!quitting) {
+        e.preventDefault();
+        centerWin.hide();
+        listenerCmd({ type: 'meter', on: false });
+      }
+    });
+    centerWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https:\/\//.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    if (IS_MAC) app.dock.show().catch(() => {});
+  } else {
+    centerWin.show();
+    centerWin.focus();
+    if (tab) send(centerWin, 'center:goto', tab);
+  }
+}
+
+function createTray() {
+  const file = IS_MAC ? 'trayTemplate.png' : 'tray.png';
+  let img = nativeImage.createFromPath(path.join(ASSETS, file));
+  if (img.isEmpty()) img = nativeImage.createFromPath(path.join(ASSETS, 'icon.png')).resize({ width: 18, height: 18 });
+  if (IS_MAC) img.setTemplateImage(true);
+  tray = new Tray(img);
+  tray.setToolTip('Jarvis');
+  const rebuild = () =>
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Talk to Jarvis', click: () => voiceTurn() },
+        { label: 'Open Command Center', click: () => showCenter() },
+        { type: 'separator' },
+        {
+          label: 'Listen for double clap',
+          type: 'checkbox',
+          checked: !!settings.get('wake.clap'),
+          click: (item) => {
+            settings.set('wake.clap', item.checked);
+            sendListenerConfig();
+            pushCenterState();
+          }
+        },
+        { type: 'separator' },
+        { label: 'Shut down Jarvis', click: () => app.quit() }
+      ])
+    );
+  rebuild();
+  tray.on('click', () => (IS_MAC ? tray.popUpContextMenu() : showCenter()));
+  return rebuild;
+}
+let rebuildTray = () => {};
+
+// ---------- Settings side effects ----------
+function registerHotkey() {
+  globalShortcut.unregisterAll();
+  if (ghost && ghost.running) globalShortcut.register('Escape', () => ghost.stop('Stopped. You pressed Escape.'));
+  if (!settings.get('wake.hotkeyEnabled')) return;
+  const accel = settings.get('wake.hotkey') || DEFAULT_SETTINGS.wake.hotkey;
+  try {
+    const ok = globalShortcut.register(accel, () => {
+      if (flow.phase === 'listening') cancelListen();
+      else voiceTurn();
+    });
+    if (!ok) log(`Hotkey ${accel} is taken by another app`);
+  } catch (e) {
+    log(`Invalid hotkey "${accel}": ${e.message}`);
+  }
+}
+
+function applyLoginItem() {
+  if (IS_LINUX || !app.isPackaged) return;
+  app.setLoginItemSettings({ openAtLogin: !!settings.get('startAtLogin'), openAsHidden: true });
+}
+
+function applySettings() {
+  registerHotkey();
+  applyLoginItem();
+  sendListenerConfig();
+  send(notchWin, 'notch:config', { accent: settings.get('accent'), micOn: micReady && settings.get('wake.clap') });
+  rebuildTray();
+  pushCenterState();
+}
+
+function centerState() {
+  const s = JSON.parse(JSON.stringify(settings.get()));
+  delete s.apiKeyEnc;
+  delete s.apiKeyPlain;
+  const key = getApiKey();
+  return {
+    settings: s,
+    hasKey: !!key,
+    keyHint: key ? `…${key.slice(-4)}` : '',
+    memories: data.get('memories') || [],
+    reminders: scheduler.list(),
+    activity: data.get('activity') || [],
+    voices,
+    uptimeMs: Date.now() - startedAt,
+    version: app.getVersion(),
+    platform: process.platform,
+    platformName: { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[process.platform]
+  };
+}
+
+// ---------- IPC ----------
+function wireIpc() {
+  ipcMain.on('listener:event', (_e, ev) => {
+    switch (ev.type) {
+      case 'audio-ready':
+        micReady = true;
+        send(notchWin, 'notch:config', { micOn: !!settings.get('wake.clap') });
+        break;
+      case 'error':
+        micReady = micReady && !/Microphone/.test(ev.message);
+        log(ev.message);
+        toast(ev.message, 'error', '', 6000);
+        break;
+      case 'clap':
+        send(centerWin, 'center:clap', 'single');
+        break;
+      case 'double-clap':
+        onDoubleClap();
+        break;
+      case 'level':
+        send(centerWin, 'center:level', ev.rms);
+        break;
+      case 'speech-start':
+        if (flow.phase === 'listening') notch({ mode: 'listening', text: 'Go on…' });
+        break;
+      case 'speech-level':
+        send(notchWin, 'notch:level', ev.rms);
+        break;
+      case 'recording-done':
+        if (listenResolve) {
+          const r = listenResolve;
+          listenResolve = null;
+          r({ wav: ev.wav });
+        }
+        break;
+      case 'no-speech':
+      case 'recording-cancelled':
+        if (listenResolve) {
+          const r = listenResolve;
+          listenResolve = null;
+          r(null);
+        }
+        break;
+      case 'speak-end':
+        if (speakResolve) {
+          const r = speakResolve;
+          speakResolve = null;
+          r();
+        }
+        break;
+      case 'voices':
+        voices = ev.voices || [];
+        pushCenterState();
+        break;
+    }
+  });
+
+  ipcMain.on('notch:ready', () => send(notchWin, 'notch:config', { accent: settings.get('accent'), micOn: micReady && settings.get('wake.clap') }));
+  ipcMain.on('notch:interactive', (_e, on) => {
+    if (!IS_LINUX && notchWin) notchWin.setIgnoreMouseEvents(!on, { forward: true });
+  });
+  ipcMain.on('notch:rect', (_e, r) => {
+    if (IS_LINUX && notchWin) {
+      const w = Math.min(NOTCH_W, Math.ceil(r.w));
+      notchWin.setShape([{ x: Math.round((NOTCH_W - w) / 2), y: 0, width: w, height: Math.min(NOTCH_H, Math.ceil(r.h)) }]);
+    }
+  });
+  ipcMain.on('notch:action', (_e, a) => {
+    switch (a.type) {
+      case 'open-menu':
+        if (ghost.running) return;
+        clearCollapse();
+        stopSpeaking();
+        if (flow.phase === 'listening') cancelListen();
+        flow.phase = 'menu';
+        setNotchFocusable(true);
+        notch({ mode: 'menu' });
+        break;
+      case 'dismiss':
+        if (flow.phase === 'confirm' && flow.confirmPending) return flow.confirmPending(false, 'dismissed');
+        stopSpeaking();
+        cancelListen();
+        if (ghost.running) return;
+        goIdle();
+        break;
+      case 'talk':
+        setNotchFocusable(false);
+        voiceTurn();
+        break;
+      case 'open-center':
+        goIdle();
+        showCenter();
+        break;
+      case 'submit-text':
+        setNotchFocusable(false);
+        runCommand(String(a.text || ''), 'typed');
+        break;
+      case 'confirm-yes':
+        if (flow.confirmPending) flow.confirmPending(true, 'button');
+        break;
+      case 'confirm-no':
+        if (flow.confirmPending) flow.confirmPending(false, 'button');
+        break;
+      case 'stop-ghost':
+        ghost.stop('Stopped. You pressed stop.');
+        break;
+      case 'snooze': {
+        const r = flow.notchState;
+        if (r && r.mode === 'reminder') {
+          scheduler.add({ at: Date.now() + 5 * 60000, text: r.text, kind: 'reminder' });
+          log(`Snoozed: ${r.text}`);
+        }
+        goIdle();
+        break;
+      }
+    }
+  });
+
+  ipcMain.handle('center:get-state', () => centerState());
+  ipcMain.handle('center:save-settings', (_e, partial) => {
+    const clean = { ...partial };
+    delete clean.apiKeyEnc;
+    delete clean.apiKeyPlain;
+    settings.patch(clean);
+    applySettings();
+    return centerState();
+  });
+  ipcMain.handle('center:set-api-key', async (_e, key) => {
+    const k = String(key || '').trim();
+    const test = new Gemini(() => k);
+    try {
+      const models = await test.listModels();
+      setApiKey(k);
+      applySettings();
+      log('Gemini API key saved');
+      return { ok: true, models, state: centerState() };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+  ipcMain.handle('center:list-models', async () => {
+    try {
+      return { models: await gemini.listModels() };
+    } catch (e) {
+      return { error: e.message };
+    }
+  });
+  ipcMain.handle('center:ask', async (_e, text) => runCommand(String(text || ''), 'typed'));
+  ipcMain.on('center:talk', () => voiceTurn());
+  ipcMain.handle('center:run-routine', (_e, id) => runRoutine(id));
+  ipcMain.handle('center:memory-add', (_e, text) => {
+    tools.impl.remember({ fact: text });
+    return centerState();
+  });
+  ipcMain.handle('center:memory-delete', (_e, id) => {
+    data.set('memories', (data.get('memories') || []).filter((m) => m.id !== id));
+    return centerState();
+  });
+  ipcMain.handle('center:reminder-cancel', (_e, id) => {
+    scheduler.cancel({ id });
+    return centerState();
+  });
+  ipcMain.on('center:test-voice', () => listenerCmd({ type: 'test-voice', text: `Good to meet you, ${settings.get('userTitle') || 'sir'}. This is my voice.` }));
+  ipcMain.on('center:meter', (_e, on) => listenerCmd({ type: 'meter', on: !!on }));
+  ipcMain.on('center:quit', () => app.quit());
+}
+
+// ---------- Startup ----------
+app.whenReady().then(async () => {
+  if (IS_MAC && app.dock) app.dock.hide();
+  const userData = app.getPath('userData');
+  settings = new JsonStore(path.join(userData, 'settings.json'), DEFAULT_SETTINGS);
+  data = new JsonStore(path.join(userData, 'data.json'), { memories: [], reminders: [], activity: [] });
+
+  gemini = new Gemini(getApiKey);
+  scheduler = new Scheduler(data, async (r, lateMs) => {
+    log(`${r.kind === 'timer' ? 'Timer' : 'Reminder'}: ${r.text}`);
+    if (Notification.isSupported()) new Notification({ title: r.kind === 'timer' ? 'Timer done' : 'Reminder', body: r.text, silent: true }).show();
+    if (ghost.running) return speak(`Reminder: ${r.text}`);
+    clearCollapse();
+    flow.phase = 'reply';
+    notch({ mode: 'reminder', kind: r.kind, text: r.text });
+    await speak(`${r.kind === 'timer' ? 'Time is up' : 'Reminder'}${lateMs > 120000 ? ', a bit late' : ''}: ${r.text}`);
+    collapseLater(20000);
+  });
+
+  tools = createTools({
+    settings,
+    data,
+    platform,
+    confirm,
+    getPath: (name) => app.getPath(name),
+    openExternal: (u) => shell.openExternal(u),
+    openPath: (p) => shell.openPath(p),
+    clipboard,
+    battery: () =>
+      listenerWin.webContents.executeJavaScript('navigator.getBattery ? navigator.getBattery().then(b => ({ percent: Math.round(b.level * 100), charging: b.charging })) : null'),
+    screenshot: async () => {
+      const shot = await captureScreen();
+      const dir = app.getPath('pictures');
+      const file = path.join(dir, `Jarvis screenshot ${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`);
+      fs.writeFileSync(file, Buffer.from(shot.jpegBase64, 'base64'));
+      return file;
+    },
+    scheduler,
+    runRoutine: (name) => runRoutine(name, { fromModel: true }),
+    startGhost: (task) => startGhost(task)
+  });
+
+  assistant = new Assistant({
+    gemini,
+    settings,
+    data,
+    tools,
+    scheduler,
+    onStatus: (s) => {
+      if (s.type === 'tool' && !ghost.running) notch({ mode: 'thinking', text: toolLabel(s.name, s.args) });
+    }
+  });
+
+  ghost = new GhostAgent({
+    gemini,
+    settings,
+    platform,
+    capture: captureScreen,
+    overlay,
+    confirm,
+    openExternal: (u) => shell.openExternal(u),
+    getCursor: () => screen.getCursorScreenPoint(),
+    onStatus: (s) => {
+      if (s.phase === 'start' || s.phase === 'thinking' || s.phase === 'acting') {
+        if (flow.phase !== 'confirm') notch({ mode: 'ghost', step: s.step, max: s.max, note: s.note });
+      }
+      if (s.phase === 'acting') log(`Ghost: ${s.note}`);
+    }
+  });
+
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
+  if (IS_MAC) await systemPreferences.askForMediaAccess('microphone').catch(() => false);
+
+  wireIpc();
+  createListener();
+  createNotch();
+  rebuildTray = createTray();
+  applySettings();
+  scheduler.start();
+  screen.on('display-metrics-changed', placeNotch);
+  screen.on('display-added', placeNotch);
+  screen.on('display-removed', placeNotch);
+
+  if (!settings.get('firstRunDone') || !getApiKey()) {
+    showCenter(getApiKey() ? 'home' : 'settings');
+    settings.set('firstRunDone', true);
+  }
+  log('Jarvis started');
+  setTimeout(() => toast('Jarvis is alive · clap twice', 'ok', '', 3500), 1200);
+});
+
+function toolLabel(name, args = {}) {
+  const map = {
+    open_app: `Opening ${args.name || 'app'}`,
+    close_app: `Closing ${args.name || 'app'}`,
+    open_url: 'Opening website',
+    web_search: `Searching “${args.query || ''}”`,
+    play_youtube: `Finding ${args.query || 'video'}`,
+    media_control: `Music: ${args.action || ''}`,
+    volume: 'Adjusting volume',
+    get_weather: 'Checking weather',
+    set_timer: 'Setting timer',
+    set_reminder: 'Setting reminder',
+    remember: 'Remembering',
+    forget: 'Forgetting',
+    run_routine: `Running ${args.name || 'routine'}`,
+    start_ghost_task: 'Spawning ghost cursor',
+    find_files: 'Searching files',
+    system_status: 'Checking system',
+    take_screenshot: 'Taking screenshot'
+  };
+  return map[name] || 'Working…';
+}
+
+app.on('before-quit', () => {
+  quitting = true;
+});
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  if (scheduler) scheduler.stop();
+  platform.stopAll();
+});
+// Always alive: closing windows never quits the app.
+app.on('window-all-closed', (e) => e.preventDefault());

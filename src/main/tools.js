@@ -1,0 +1,288 @@
+'use strict';
+// Everything Jarvis can do, as Gemini function declarations plus their implementations.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const weather = require('./weather');
+
+const S = (description, extra = {}) => ({ type: 'string', description, ...extra });
+const N = (description, extra = {}) => ({ type: 'number', description, ...extra });
+const obj = (properties, required = []) => ({ type: 'object', properties, required });
+
+// skill -> declarations
+const DECLARATIONS = {
+  apps: [
+    { name: 'open_app', description: 'Open an installed desktop app by name, e.g. "Chrome", "VS Code", "Spotify", "Word", "Calculator".', parameters: obj({ name: S('App name as the user said it') }, ['name']) },
+    { name: 'close_app', description: 'Close a running app gracefully. The user may lose unsaved work, so the system will ask them first.', parameters: obj({ name: S('App name') }, ['name']) },
+    { name: 'find_files', description: 'Search Desktop, Documents and Downloads for files or folders whose name matches.', parameters: obj({ query: S('Part of the file name') }, ['query']) },
+    { name: 'open_path', description: 'Open a file or folder with its default app. Use a path returned by find_files, or a well-known folder name like "Downloads".', parameters: obj({ path: S('Absolute path, or Desktop/Documents/Downloads/Pictures/Music/Videos') }, ['path']) }
+  ],
+  web: [
+    { name: 'open_url', description: 'Open a website in the default browser.', parameters: obj({ url: S('Full URL or domain, e.g. github.com') }, ['url']) },
+    { name: 'web_search', description: 'Search the web in the browser. Use site "youtube" to search YouTube instead of Google.', parameters: obj({ query: S('Search text'), site: S('Where to search', { enum: ['google', 'youtube', 'images', 'maps', 'news'] }) }, ['query']) },
+    { name: 'play_youtube', description: 'Find a video or song on YouTube and start playing the top result in the browser.', parameters: obj({ query: S('What to play') }, ['query']) }
+  ],
+  media: [
+    { name: 'media_control', description: 'Control whatever music or video is playing.', parameters: obj({ action: S('Action', { enum: ['play', 'pause', 'next', 'previous'] }) }, ['action']) },
+    { name: 'volume', description: 'Change the system volume.', parameters: obj({ action: S('What to do', { enum: ['set', 'up', 'down', 'mute', 'unmute', 'get'] }), level: N('0-100, only for "set"') }, ['action']) }
+  ],
+  system: [
+    { name: 'system_status', description: 'Battery, memory, CPU load, uptime and current time of this laptop.', parameters: obj({}) },
+    { name: 'lock_screen', description: 'Lock the laptop screen.', parameters: obj({}) },
+    { name: 'take_screenshot', description: 'Save a screenshot of the whole screen to the Pictures folder.', parameters: obj({}) },
+    { name: 'clipboard', description: 'Read the clipboard text, or put text on the clipboard.', parameters: obj({ action: S('read or write', { enum: ['read', 'write'] }), text: S('Text to copy, for write') }, ['action']) }
+  ],
+  weather: [
+    { name: 'get_weather', description: 'Current weather and today/tomorrow forecast. Omit city to use the user\'s home city.', parameters: obj({ city: S('City name') }) }
+  ],
+  timers: [
+    { name: 'set_timer', description: 'Start a countdown timer.', parameters: obj({ seconds: N('Duration in seconds'), label: S('What it is for') }, ['seconds']) },
+    { name: 'set_reminder', description: 'Remind the user at a time. Give either minutes_from_now or at (local time, ISO 8601 like 2026-12-05T20:30).', parameters: obj({ text: S('What to remind about'), minutes_from_now: N('Minutes from now'), at: S('Local date-time, ISO 8601') }, ['text']) },
+    { name: 'list_reminders', description: 'List upcoming timers and reminders.', parameters: obj({}) },
+    { name: 'cancel_reminder', description: 'Cancel a timer or reminder by id or by matching its text.', parameters: obj({ id: S('Reminder id'), text: S('Words from the reminder') }) }
+  ],
+  memory: [
+    { name: 'remember', description: 'Save a lasting fact or preference about the user so you know it next time.', parameters: obj({ fact: S('The fact, written as a short sentence') }, ['fact']) },
+    { name: 'forget', description: 'Delete saved memories that match.', parameters: obj({ query: S('Words that identify the memory') }, ['query']) }
+  ],
+  routines: [
+    { name: 'run_routine', description: 'Run one of the user\'s saved routines by name.', parameters: obj({ name: S('Routine name') }, ['name']) }
+  ],
+  ghost: [
+    {
+      name: 'start_ghost_task',
+      description:
+        'Spawn the ghost cursor: an agent that looks at the screen and uses the mouse and keyboard to do a multi-step task in any app or website ' +
+        '(fill forms, write documents, navigate sites, click through settings). Use it when no other tool can do the job, or when the user says "ghost" or "spawn ghost cursor".',
+      parameters: obj({ task: S('Complete description of the goal, including any details the user gave') }, ['task'])
+    }
+  ]
+};
+
+const RISKY = new Set(['close_app', 'lock_screen']);
+
+const KNOWN_DIRS = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos'];
+
+function normalizeUrl(u) {
+  u = String(u || '').trim();
+  if (!u) throw new Error('No URL');
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = `https://${u}`;
+  const parsed = new URL(u);
+  if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) throw new Error('Only web links can be opened.');
+  return parsed.toString();
+}
+
+function walkFind(roots, query, limit = 15, maxDepth = 4) {
+  const q = query.toLowerCase();
+  const out = [];
+  const stack = roots.filter((r) => fs.existsSync(r)).map((r) => ({ dir: r, depth: 0 }));
+  let visited = 0;
+  while (stack.length && out.length < limit && visited < 20000) {
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      visited++;
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const full = path.join(dir, e.name);
+      if (e.name.toLowerCase().includes(q)) out.push({ name: e.name, path: full, folder: e.isDirectory() });
+      if (e.isDirectory() && depth < maxDepth) stack.push({ dir: full, depth: depth + 1 });
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
+}
+
+function createTools(ctx) {
+  const { settings, data, platform } = ctx;
+
+  function enabledDeclarations() {
+    const skills = settings.get('skills') || {};
+    const out = [];
+    for (const [skill, decls] of Object.entries(DECLARATIONS)) if (skills[skill] !== false) out.push(...decls);
+    return out;
+  }
+
+  function knownDir(name) {
+    const k = String(name).toLowerCase();
+    return KNOWN_DIRS.includes(k) ? ctx.getPath(k) : null;
+  }
+
+  async function home() {
+    let loc = settings.get('location');
+    const city = settings.get('city');
+    if (!loc && city) {
+      loc = await weather.geocode(city);
+      settings.set('location', loc);
+    }
+    return loc;
+  }
+
+  const impl = {
+    async open_app({ name }) {
+      const opened = await platform.openApp(name);
+      return { opened };
+    },
+    async close_app({ name }) {
+      const closed = await platform.closeApp(name);
+      return { closed };
+    },
+    async find_files({ query }) {
+      const roots = ['desktop', 'documents', 'downloads'].map((d) => ctx.getPath(d));
+      const results = walkFind(roots, String(query || ''));
+      return { results, note: results.length ? undefined : 'Nothing found.' };
+    },
+    async open_path({ path: p }) {
+      const target = knownDir(p) || p;
+      if (!fs.existsSync(target)) throw new Error(`That path doesn't exist: ${target}`);
+      const err = await ctx.openPath(target);
+      if (err) throw new Error(err);
+      return { opened: target };
+    },
+    async open_url({ url }) {
+      const u = normalizeUrl(url);
+      await ctx.openExternal(u);
+      return { opened: u };
+    },
+    async web_search({ query, site = 'google' }) {
+      const q = encodeURIComponent(query);
+      const url = {
+        google: `https://www.google.com/search?q=${q}`,
+        youtube: `https://www.youtube.com/results?search_query=${q}`,
+        images: `https://www.google.com/search?tbm=isch&q=${q}`,
+        maps: `https://www.google.com/maps/search/${q}`,
+        news: `https://news.google.com/search?q=${q}`
+      }[site] || `https://www.google.com/search?q=${q}`;
+      await ctx.openExternal(url);
+      return { opened: url };
+    },
+    async play_youtube({ query }) {
+      const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+      let url = searchUrl;
+      try {
+        const res = await fetch(searchUrl, { headers: { 'accept-language': 'en' }, signal: AbortSignal.timeout(8000) });
+        const html = await res.text();
+        const m = html.match(/"videoId":"([\w-]{11})"/);
+        if (m) url = `https://www.youtube.com/watch?v=${m[1]}`;
+      } catch {}
+      await ctx.openExternal(url);
+      return { opened: url, playing: url !== searchUrl };
+    },
+    async media_control({ action }) {
+      await platform.system.media(action);
+      return { done: action };
+    },
+    async volume({ action, level }) {
+      if (action === 'get') return { volume: await platform.system.getVolume() };
+      if (action === 'mute' || action === 'unmute') {
+        await platform.system.mute(action === 'mute');
+        return { muted: action === 'mute' };
+      }
+      let target = Number(level);
+      if (action === 'up' || action === 'down') {
+        const cur = Number(await platform.system.getVolume()) || 50;
+        target = cur + (action === 'up' ? 10 : -10);
+      }
+      if (!Number.isFinite(target)) throw new Error('Need a level from 0 to 100');
+      await platform.system.setVolume(target);
+      return { volume: Math.max(0, Math.min(100, Math.round(target))) };
+    },
+    async system_status() {
+      const battery = await ctx.battery().catch(() => null);
+      return {
+        time: new Date().toString(),
+        battery,
+        memoryUsedPercent: Math.round((1 - os.freemem() / os.totalmem()) * 100),
+        cpuLoad: process.platform === 'win32' ? undefined : os.loadavg()[0].toFixed(2),
+        uptimeHours: +(os.uptime() / 3600).toFixed(1),
+        platform: `${os.type()} ${os.release()}`
+      };
+    },
+    async lock_screen() {
+      await platform.system.lock();
+      return { locked: true };
+    },
+    async take_screenshot() {
+      const file = await ctx.screenshot();
+      return { saved: file };
+    },
+    async clipboard({ action, text }) {
+      if (action === 'write') {
+        ctx.clipboard.writeText(String(text || ''));
+        return { copied: true };
+      }
+      const t = ctx.clipboard.readText();
+      return { text: t.length > 4000 ? `${t.slice(0, 4000)}…` : t };
+    },
+    async get_weather({ city }) {
+      const loc = city ? await weather.geocode(city) : await home();
+      if (!loc) return { error: 'No home city set. Ask the user for their city, or they can set it in Settings.' };
+      return weather.forecast(loc);
+    },
+    async set_timer({ seconds, label }) {
+      const s = Math.max(1, Math.round(Number(seconds)));
+      const r = ctx.scheduler.add({ at: Date.now() + s * 1000, text: label || 'Timer', kind: 'timer' });
+      return { id: r.id, endsAt: new Date(r.at).toLocaleTimeString() };
+    },
+    async set_reminder({ text, minutes_from_now, at }) {
+      let when;
+      if (minutes_from_now != null) when = Date.now() + Number(minutes_from_now) * 60000;
+      else if (at) when = new Date(at).getTime();
+      if (!Number.isFinite(when)) throw new Error('Need minutes_from_now or a valid time');
+      if (when < Date.now() - 60000) throw new Error('That time is in the past');
+      const r = ctx.scheduler.add({ at: when, text, kind: 'reminder' });
+      return { id: r.id, at: new Date(r.at).toLocaleString() };
+    },
+    async list_reminders() {
+      return { upcoming: ctx.scheduler.list().map((r) => ({ id: r.id, text: r.text, kind: r.kind, at: new Date(r.at).toLocaleString() })) };
+    },
+    async cancel_reminder({ id, text }) {
+      const n = ctx.scheduler.cancel({ id, text });
+      return { cancelled: n };
+    },
+    async remember({ fact }) {
+      const mem = data.get('memories') || [];
+      const f = String(fact).trim();
+      if (f && !mem.some((m) => m.text.toLowerCase() === f.toLowerCase())) mem.push({ id: Date.now().toString(36), text: f, at: Date.now() });
+      data.set('memories', mem.slice(-200));
+      return { saved: f };
+    },
+    async forget({ query }) {
+      const q = String(query).toLowerCase();
+      const mem = data.get('memories') || [];
+      const keep = mem.filter((m) => !m.text.toLowerCase().includes(q));
+      data.set('memories', keep);
+      return { removed: mem.length - keep.length };
+    },
+    async run_routine({ name }) {
+      return ctx.runRoutine(name);
+    },
+    async start_ghost_task({ task }) {
+      return ctx.startGhost(task);
+    }
+  };
+
+  async function run(name, args = {}) {
+    const fn = impl[name];
+    if (!fn) return { error: `Unknown tool ${name}` };
+    if (RISKY.has(name) && settings.get('safety.confirmRisky') !== false) {
+      const label = name === 'close_app' ? `Close ${args.name}? Unsaved work could be lost.` : 'Lock the laptop now?';
+      const ok = await ctx.confirm(label);
+      if (!ok) return { cancelled: true, note: 'The user said no.' };
+    }
+    try {
+      const result = await fn(args || {});
+      return result === undefined ? { ok: true } : result;
+    } catch (e) {
+      return { error: e.message || String(e) };
+    }
+  }
+
+  return { run, enabledDeclarations, impl };
+}
+
+module.exports = { createTools, DECLARATIONS, normalizeUrl, walkFind };

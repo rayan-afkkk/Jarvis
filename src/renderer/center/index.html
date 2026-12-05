@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Jarvis Command Center</title>
+<link rel="stylesheet" href="../shared/base.css">
+<link rel="stylesheet" href="center.css">
+</head>
+<body>
+<div class="app">
+  <nav class="side" aria-label="Sections">
+    <div class="brand"><span class="orb-sm"><span></span></span>JARVIS</div>
+    <button class="nav active" data-tab="home">Home</button>
+    <button class="nav" data-tab="routines">Routines</button>
+    <button class="nav" data-tab="memory">Memory</button>
+    <button class="nav" data-tab="settings">Settings</button>
+    <div class="side-foot muted small" id="version"></div>
+  </nav>
+
+  <main class="main">
+    <div id="keyBanner" class="banner" hidden>
+      <strong>Add your Gemini API key to wake Jarvis up.</strong>
+      <span class="muted">Get one at aistudio.google.com → API keys, then paste it in Settings.</span>
+      <button class="btn primary" data-goto="settings">Open Settings</button>
+    </div>
+
+    <!-- HOME -->
+    <section class="tab" data-tab="home">
+      <header class="head">
+        <div class="col grow">
+          <h1>Command Center</h1>
+          <span class="muted">Everything Jarvis can hear, do and remember.</span>
+        </div>
+        <span class="pill ok" id="alive"><i></i><span id="aliveText">Alive</span></span>
+        <button class="btn danger" id="quitBtn">Shut down Jarvis</button>
+      </header>
+
+      <form class="askbar" id="askForm">
+        <label for="askInput" class="sr-only">Ask Jarvis</label>
+        <input id="askInput" autocomplete="off" placeholder="Type anything… “open spotify”, “remind me in 20 min to stretch”, “spawn ghost cursor and…”">
+        <button type="button" class="btn" id="talkBtn">Talk</button>
+        <button type="submit" class="btn primary">Run</button>
+      </form>
+      <div id="lastReply" class="last-reply" hidden></div>
+
+      <div class="grid">
+        <section class="card">
+          <span class="lbl">Wake triggers</span>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Double clap</span><span class="muted small">Two claps within ¾ of a second</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Double clap" data-setting="wake.clap"></button>
+          </div>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Hotkey <kbd id="hotkeyLabel"></kbd></span><span class="muted small">For quiet places</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Hotkey" data-setting="wake.hotkeyEnabled"></button>
+          </div>
+          <div class="col">
+            <div class="row small muted"><label for="sens" class="grow">Clap sensitivity</label><span id="sensVal"></span></div>
+            <input id="sens" type="range" min="0" max="100" step="1">
+          </div>
+          <div class="col">
+            <div class="row small muted"><span class="grow">Microphone</span><span id="clapSeen"></span></div>
+            <div class="meter"><span id="meter"></span></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <span class="lbl">Activity</span>
+          <ol id="activity" class="activity"></ol>
+        </section>
+
+        <section class="card">
+          <span class="lbl">Upcoming</span>
+          <ul id="reminders" class="list"></ul>
+        </section>
+
+        <section class="card">
+          <span class="lbl">Skills</span>
+          <div id="skills" class="chips"></div>
+          <span class="muted small">Turn a skill off and Jarvis won't use it.</span>
+        </section>
+      </div>
+    </section>
+
+    <!-- ROUTINES -->
+    <section class="tab" data-tab="routines" hidden>
+      <header class="head">
+        <div class="col grow">
+          <h1>Routines</h1>
+          <span class="muted">One command, many actions. Say “run study mode”.</span>
+        </div>
+        <button class="btn primary" id="addRoutine">+ New routine</button>
+      </header>
+      <div id="routineList" class="stack"></div>
+    </section>
+
+    <!-- MEMORY -->
+    <section class="tab" data-tab="memory" hidden>
+      <header class="head">
+        <div class="col grow">
+          <h1>Memory</h1>
+          <span class="muted">Things Jarvis knows about you. It adds to this when you say “remember…”.</span>
+        </div>
+      </header>
+      <form class="askbar" id="memForm">
+        <label for="memInput" class="sr-only">New memory</label>
+        <input id="memInput" autocomplete="off" placeholder="e.g. My study block is 8–10 PM on weekdays">
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+      <ul id="memList" class="list big"></ul>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="tab" data-tab="settings" hidden>
+      <header class="head"><div class="col grow"><h1>Settings</h1></div></header>
+      <div class="grid">
+        <section class="card">
+          <span class="lbl">Brain (Gemini)</span>
+          <label class="field"><span>API key</span>
+            <div class="row"><input id="apiKey" type="password" autocomplete="off" placeholder="Paste your Gemini API key"><button class="btn primary" id="saveKey">Save</button></div>
+          </label>
+          <span id="keyStatus" class="small muted"></span>
+          <label class="field"><span>Chat model (fast)</span><input id="chatModel" list="modelList" autocomplete="off"></label>
+          <label class="field"><span>Ghost cursor model (smart, sees the screen)</span><input id="ghostModel" list="modelList" autocomplete="off"></label>
+          <datalist id="modelList"></datalist>
+          <div class="row"><button class="btn" id="loadModels">Load my models</button><span id="modelsStatus" class="small muted"></span></div>
+        </section>
+
+        <section class="card">
+          <span class="lbl">You</span>
+          <label class="field"><span>Call me</span><input id="userTitle" placeholder="sir"></label>
+          <label class="field"><span>Name (optional)</span><input id="userName"></label>
+          <label class="field"><span>Home city (for weather)</span><input id="city" placeholder="e.g. Lahore"></label>
+        </section>
+
+        <section class="card">
+          <span class="lbl">Voice</span>
+          <div class="toggle-row"><div class="col grow"><span class="t">Speak replies</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Speak replies" data-setting="voice.enabled"></button></div>
+          <label class="field"><span>Voice</span><select id="voiceName"><option value="">Automatic (British if available)</option></select></label>
+          <div class="col"><div class="row small muted"><label for="voiceRate" class="grow">Speed</label><span id="rateVal"></span></div><input id="voiceRate" type="range" min="70" max="150" step="5"></div>
+          <button class="btn" id="testVoice">Test voice</button>
+        </section>
+
+        <section class="card">
+          <span class="lbl">Behaviour</span>
+          <label class="field"><span>Hotkey</span><input id="hotkey" placeholder="CommandOrControl+Shift+Space"></label>
+          <div class="toggle-row"><div class="col grow"><span class="t">Start with my laptop</span><span class="muted small">Always alive in the background</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Start at login" data-setting="startAtLogin"></button></div>
+          <div class="toggle-row"><div class="col grow"><span class="t">Ask before risky actions</span><span class="muted small">Closing apps, locking, and the ghost's send/buy/delete</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Ask before risky actions" data-setting="safety.confirmRisky"></button></div>
+          <label class="field"><span>Ghost step limit</span><input id="ghostSteps" type="number" min="5" max="80"></label>
+          <div class="col"><span class="small muted">Accent colour</span><div class="row" id="accents"></div></div>
+        </section>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="center.js"></script>
+</body>
+</html>

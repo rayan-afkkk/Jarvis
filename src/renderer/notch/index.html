@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Jarvis notch</title>
+<link rel="stylesheet" href="../shared/base.css">
+<link rel="stylesheet" href="notch.css">
+</head>
+<body>
+<div id="notch" class="notch" data-mode="idle">
+
+  <div class="layer compact" data-layer="idle">
+    <span class="orb-dot"></span>
+    <span id="clock" class="mono muted small">--:--</span>
+  </div>
+
+  <div class="layer compact" data-layer="listening">
+    <svg class="ic accent" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
+    <span id="listenText" class="grow soft nowrap">Listening…</span>
+    <span id="bars" class="bars" aria-hidden="true"></span>
+  </div>
+
+  <div class="layer compact" data-layer="thinking">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="thinkText" class="grow soft nowrap ellipsis">Thinking…</span>
+  </div>
+
+  <div class="layer compact" data-layer="ghost">
+    <svg class="ic accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 2-3 6z"></path></svg>
+    <span id="ghostStep" class="strong nowrap">Ghost</span>
+    <span id="ghostNote" class="grow muted nowrap ellipsis">Starting</span>
+    <span class="progress"><span id="ghostBar"></span></span>
+    <button id="ghostStop" class="stop" aria-label="Stop ghost cursor" title="Stop (Esc)"><span></span></button>
+  </div>
+
+  <div class="layer compact" data-layer="toast">
+    <span id="toastIcon" class="toast-icon"></span>
+    <span id="toastText" class="grow nowrap ellipsis">Done</span>
+    <span id="toastMeta" class="muted small nowrap"></span>
+  </div>
+
+  <div class="layer card" data-layer="greet">
+    <div class="row">
+      <span class="orb"><span></span></span>
+      <div class="col grow">
+        <span id="greetTitle" class="title">Good evening.</span>
+        <span id="greetSub" class="muted small">Double clap</span>
+      </div>
+      <span id="greetTemp" class="temp"></span>
+    </div>
+    <p id="greetLine" class="soft body"></p>
+    <div class="row actions">
+      <button class="btn primary" data-action="talk">Talk</button>
+      <button class="btn" data-action="open-center">Command Center</button>
+      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+    </div>
+  </div>
+
+  <div class="layer card" data-layer="reply">
+    <p id="replyHeard" class="muted small heard"></p>
+    <p id="replyText" class="body reply"></p>
+    <div class="row actions">
+      <button class="btn" data-action="talk">Reply</button>
+      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+    </div>
+  </div>
+
+  <div class="layer card" data-layer="confirm">
+    <div class="row">
+      <svg class="ic warn" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 16H3z"></path><path d="M12 10v4M12 17h.01"></path></svg>
+      <span id="confirmText" class="body grow">Continue?</span>
+    </div>
+    <div class="row actions">
+      <button class="btn light" data-action="confirm-yes">Yes</button>
+      <button class="btn" data-action="confirm-no">No</button>
+      <span class="muted small push">or just say it</span>
+    </div>
+  </div>
+
+  <div class="layer card" data-layer="reminder">
+    <div class="row">
+      <svg class="ic accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"></path><path d="M10.3 20a1.9 1.9 0 0 0 3.4 0"></path></svg>
+      <div class="col grow">
+        <span id="remKind" class="muted small">Reminder</span>
+        <span id="remText" class="body strong">…</span>
+      </div>
+    </div>
+    <div class="row actions">
+      <button class="btn primary" data-action="dismiss">Got it</button>
+      <button class="btn" data-action="snooze">Snooze 5 min</button>
+    </div>
+  </div>
+
+  <div class="layer card" data-layer="menu">
+    <form id="askForm" class="ask">
+      <label for="askInput" class="sr-only">Ask Jarvis</label>
+      <input id="askInput" autocomplete="off" placeholder="Type a command, or press Talk…">
+      <button type="submit" class="btn primary">Go</button>
+    </form>
+    <div class="row actions">
+      <button class="btn" data-action="talk">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>Talk
+      </button>
+      <button class="btn" data-action="ghost-prompt">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 2-3 6z"></path></svg>Ghost
+      </button>
+      <button class="btn" data-action="open-center">Command Center</button>
+      <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+    </div>
+  </div>
+
+  <button id="hit" class="hit" aria-label="Open Jarvis"></button>
+</div>
+<script src="notch.js"></script>
+</body>
+</html>
