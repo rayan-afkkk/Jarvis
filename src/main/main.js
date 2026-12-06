@@ -55,7 +55,7 @@ let voices = [];
 const startedAt = Date.now();
 
 const flow = {
-  phase: 'idle', // idle | greet | listening | thinking | speaking | reply | menu | confirm
+  phase: 'idle', // idle | greet | listening | thinking | speaking | reply | menu | confirm | ghost
   collapseTimer: null,
   notchState: { mode: 'idle' },
   turn: 0,
@@ -291,6 +291,7 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
     return;
   }
   const turn = ++flow.turn;
+  flow.lastSource = 'voice';
   flow.phase = 'thinking';
   notch({ mode: 'thinking', text: 'Understanding…' });
   const wav64 = Buffer.from(rec.wav instanceof ArrayBuffer ? new Uint8Array(rec.wav) : rec.wav).toString('base64');
@@ -379,6 +380,7 @@ function launchGhost(task) {
 
 async function runCommand(text, source, { logged = false } = {}) {
   const turn = ++flow.turn;
+  flow.lastSource = source;
   clearCollapse();
   if (source !== 'voice' && flow.phase === 'listening') cancelListen(); // typed while it was listening
   if (!logged) log(`You: ${text}`);
@@ -713,6 +715,9 @@ function startGhost(task) {
       shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
     }
   }
+  // Asked by voice: when the ghost is done, report back and keep the conversation going.
+  const fromVoice = flow.lastSource === 'voice';
+  flow.phase = 'ghost';
   log(`Ghost started: ${task}`);
   globalShortcut.register('Escape', () => ghost.stop('Stopped. You pressed Escape.'));
   clearCollapse();
@@ -725,17 +730,22 @@ function startGhost(task) {
       unprotect();
       globalShortcut.unregister('Escape');
       log(`Ghost ${r.success ? 'finished' : 'stopped'}: ${r.summary}`);
+      if (['listening', 'confirm'].includes(flow.phase)) return; // the user already moved on
+      const turn = ++flow.turn;
       flow.phase = 'reply';
-      notch({ mode: 'toast', text: r.success ? 'Ghost finished' : 'Ghost stopped', kind: r.success ? 'ok' : 'error', meta: '' });
-      await speak(r.summary);
+      clearCollapse();
       notch({ mode: 'reply', heard: '', text: r.summary });
-      collapseLater(8000);
+      await speak(r.summary, { interruptible: fromVoice });
+      if (flow.turn !== turn || flow.phase !== 'reply' || ghost.running) return;
+      if (fromVoice) voiceTurn({ prompt: 'Anything else?', followUp: true, afterSpeech: true });
+      else collapseLater(8000);
     })
     .catch((e) => {
       unprotect();
       globalShortcut.unregister('Escape');
       log(`Ghost error: ${e.message}`);
       toast(e.message, 'error', '', 5000);
+      if (fromVoice && !['listening', 'confirm'].includes(flow.phase)) voiceTurn({ prompt: 'Anything else?', followUp: true });
     });
   return { started: true, note: 'The ghost cursor is now doing the task on screen. Tell the user in a few words that you are on it.' };
 }
