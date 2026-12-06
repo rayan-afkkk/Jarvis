@@ -141,7 +141,7 @@
       noise: 0.006,
       // The wake chime must not count as speech: skip ~270 ms of audio (counted in frames, not wall
       // time, so a busy moment can't shorten it).
-      skipFrames: opts.chime ? Math.ceil((0.27 * state.ctx.sampleRate) / 512) : 0,
+      skipFrames: Math.ceil(((opts.chime ? 0.27 : opts.afterSpeech ? 0.15 : 0) * state.ctx.sampleRate) / 512),
       waitMs: (opts.waitSeconds || state.config.followUpSeconds || 8) * 1000,
       maxMs: 20000
     };
@@ -179,6 +179,7 @@
       r.pre.push(frame);
       if (r.pre.length > 28) r.pre.shift();
       if (r.skipFrames > 0) {
+        // Frames still go into the pre-roll above, so a word started right away isn't lost.
         r.skipFrames--;
         return;
       }
@@ -272,7 +273,24 @@
     const chunks = splitSentences(text);
     state.speaking = true;
     state.speakQueue = chunks.length;
+    state.utterances = [];
     emit('speak-start');
+    const myRun = (state.speakRun = (state.speakRun || 0) + 1);
+    let ended = false;
+    const finish = () => {
+      if (ended || myRun !== state.speakRun) return;
+      ended = true;
+      clearInterval(poll);
+      state.utterances = [];
+      if (!state.speaking) return;
+      state.speaking = false;
+      setTimeout(() => emit('speak-end'), 80);
+    };
+    // onend is unreliable for some Windows voices; the engine's own flag is the backup.
+    const poll = setInterval(() => {
+      if (myRun !== state.speakRun) return clearInterval(poll);
+      if (!speechSynthesis.speaking && !speechSynthesis.pending) finish();
+    }, 150);
     for (const c of chunks) {
       const u = new SpeechSynthesisUtterance(c);
       if (voice) u.voice = voice;
@@ -280,20 +298,18 @@
       u.pitch = state.config.voice.pitch || 1;
       const done = () => {
         state.speakQueue--;
-        if (state.speakQueue <= 0 && state.speaking) {
-          state.speaking = false;
-          // Short tail so the detector doesn't hear the end of our own voice as a clap.
-          setTimeout(() => emit('speak-end'), 250);
-        }
+        if (state.speakQueue <= 0) finish();
       };
       u.onend = done;
       u.onerror = done;
+      state.utterances.push(u); // a collected utterance never fires onend
       speechSynthesis.speak(u);
     }
   }
 
   function stopSpeaking(silent) {
     if (state.speaking || speechSynthesis.speaking) {
+      state.speakRun = (state.speakRun || 0) + 1;
       speechSynthesis.cancel();
       state.speaking = false;
       state.speakQueue = 0;
@@ -303,16 +319,56 @@
 
   // ---------- Natural voice: PCM chunks streamed from main ----------
   let pcmChain = Promise.resolve();
-  const pcm = { gen: 0, sources: [], nextAt: 0, pending: 0, lastQueued: false, started: false };
+  const pcm = { gen: 0, sources: [], nextAt: 0, pending: 0, lastQueued: false, started: false, voicedEndAt: 0, ended: false, endTimer: 0 };
+  const QUIET = 0.008; // below this a sample counts as silence (the TTS pads clips with it)
 
   function pcmReset(gen) {
     for (const s of pcm.sources) {
       try {
-        s.onended = null;
-        s.stop();
+        s.src.onended = null;
+        s.src.stop();
       } catch {}
     }
-    Object.assign(pcm, { gen, sources: [], nextAt: 0, pending: 0, lastQueued: false, started: false });
+    clearTimeout(pcm.endTimer);
+    Object.assign(pcm, { gen, sources: [], nextAt: 0, pending: 0, lastQueued: false, started: false, voicedEndAt: 0, ended: false, endTimer: 0 });
+  }
+
+  function pcmFinish(gen) {
+    if (gen !== pcm.gen || pcm.ended) return;
+    pcm.ended = true;
+    clearTimeout(pcm.endTimer);
+    state.speaking = false;
+    emit('speak-end', { gen });
+  }
+
+  // All audio is queued: report the end as soon as the last audible sample has played, not after
+  // the silence the voice model pads its clips with.
+  function pcmScheduleEnd() {
+    const ctx = state.ctx;
+    if (!pcm.started) return pcmFinish(pcm.gen);
+    const end = Math.min(pcm.nextAt, (pcm.voicedEndAt || pcm.nextAt) + 0.06);
+    const gen = pcm.gen;
+    clearTimeout(pcm.endTimer);
+    pcm.endTimer = setTimeout(() => {
+      // The silent remainder isn't worth playing (and would hide the start of the next request).
+      for (const s of pcm.sources) if (s.startAt >= state.ctx.currentTime) try { s.src.stop(); } catch {}
+      pcmFinish(gen);
+    }, Math.max(0, (end - ctx.currentTime) * 1000));
+  }
+
+  // A new sentence is starting: drop the silence at the end of the previous one.
+  function pcmTrimTail(ctx) {
+    if (!pcm.voicedEndAt) return;
+    const cut = Math.max(ctx.currentTime + 0.02, pcm.voicedEndAt + 0.04);
+    if (cut >= pcm.nextAt) return;
+    for (const s of pcm.sources) {
+      if (s.endAt <= cut) continue;
+      try {
+        s.src.stop(Math.max(cut, s.startAt));
+      } catch {}
+      s.endAt = Math.max(cut, s.startAt);
+    }
+    pcm.nextAt = cut;
   }
 
   function b64ToBytes(b64) {
@@ -331,7 +387,15 @@
     if (msg.wav) {
       buffer = await ctx.decodeAudioData(bytes.buffer);
     } else {
-      const samples = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+      let samples = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+      if (!pcm.started) {
+        // Skip the silence the clip opens with, keeping ~30 ms before the first sound.
+        let i = 0;
+        while (i < samples.length && Math.abs(samples[i]) < QUIET * 32768) i++;
+        if (i >= samples.length) return; // nothing audible yet: wait for the piece that has sound
+        samples = samples.subarray(Math.max(0, i - Math.floor((msg.rate || 24000) * 0.03)));
+      }
+      if (!samples.length) return;
       buffer = ctx.createBuffer(1, samples.length, msg.rate || 24000);
       const ch = buffer.getChannelData(0);
       for (let i = 0; i < samples.length; i++) ch[i] = samples[i] / 32768;
@@ -347,11 +411,18 @@
     src.playbackRate.value = state.config.voice.rate || 1;
     src.connect(ctx.destination);
     // A short head start absorbs network jitter between streamed pieces; sentences get a small breath.
-    const gap = msg.first && pcm.started ? 0.05 : 0;
-    const at = Math.max(ctx.currentTime + (pcm.started ? 0.02 : 0.09), pcm.nextAt + gap);
+    if (msg.first && pcm.started) pcmTrimTail(ctx);
+    const gap = msg.first && pcm.started ? 0.16 : 0;
+    const at = Math.max(ctx.currentTime + (pcm.started ? 0.02 : 0.06), pcm.nextAt + gap);
     src.start(at);
-    pcm.nextAt = at + buffer.duration / src.playbackRate.value;
-    pcm.sources.push(src);
+    const rate = src.playbackRate.value;
+    pcm.nextAt = at + buffer.duration / rate;
+    // Remember where the sound actually stops in this piece.
+    const ch0 = buffer.getChannelData(0);
+    let last = ch0.length - 1;
+    while (last >= 0 && Math.abs(ch0[last]) < QUIET) last--;
+    if (last >= 0) pcm.voicedEndAt = at + (last + 1) / buffer.sampleRate / rate;
+    pcm.sources.push({ src, startAt: at, endAt: pcm.nextAt });
     pcm.pending++;
     if (msg.last) pcm.lastQueued = true;
     if (!pcm.started) {
@@ -362,10 +433,7 @@
     }
     src.onended = () => {
       pcm.pending--;
-      if (pcm.lastQueued && pcm.pending <= 0 && msg.gen === pcm.gen) {
-        state.speaking = false;
-        setTimeout(() => emit('speak-end'), 200);
-      }
+      if (pcm.lastQueued && pcm.pending <= 0) pcmFinish(msg.gen);
     };
   }
 
@@ -390,11 +458,12 @@
         speak(msg.text);
         break;
       case 'stop-speaking': {
-        const wasPlaying = pcm.started && (pcm.pending > 0 || !pcm.lastQueued);
+        const wasPlaying = pcm.started && !pcm.ended && (pcm.pending > 0 || !pcm.lastQueued);
+        const oldGen = pcm.gen;
         pcmReset(pcm.gen + 1);
         if (wasPlaying) {
           state.speaking = false;
-          emit('speak-end');
+          emit('speak-end', { gen: oldGen });
         }
         stopSpeaking();
         break;
@@ -412,10 +481,8 @@
         pcmChain = pcmChain.then(() => {
           if (msg.gen !== pcm.gen) return;
           pcm.lastQueued = true;
-          if (pcm.pending <= 0) {
-            state.speaking = false;
-            emit('speak-end');
-          }
+          if (pcm.pending <= 0) pcmFinish(pcm.gen);
+          else pcmScheduleEnd();
         });
         break;
       case 'meter':

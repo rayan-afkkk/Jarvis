@@ -155,8 +155,11 @@ function speak(text, { interruptible = false } = {}) {
     text = String(text || '').trim();
     if (!text || !settings.get('voice.enabled') || !listenerWin) return resolve();
     if (speakResolve) speakResolve();
+    let safety = 0;
     const done = () => {
+      clearTimeout(safety);
       if (speakResolve === done) speakResolve = null;
+      if (speakSafety && speakSafety.done === done) speakSafety = null;
       listenerCmd({ type: 'barge', on: false });
       resolve();
     };
@@ -164,14 +167,21 @@ function speak(text, { interruptible = false } = {}) {
     const gen = ++speakGen;
     // While a reply plays, talking over it interrupts (see the 'barge-in' event).
     listenerCmd({ type: 'barge', on: !!interruptible });
-    // Safety net in case the voice engine never reports back.
-    setTimeout(() => {
-      if (speakResolve === done) done();
-    }, 15000 + text.length * 110);
+    // Safety net in case the voice engine never reports back: generous until the voice starts,
+    // then sized to the reply (re-armed on 'speak-start').
+    const arm = (ms) => {
+      clearTimeout(safety);
+      safety = setTimeout(() => {
+        if (speakResolve === done) done();
+      }, ms);
+    };
+    speakSafety = { done, arm, len: text.length };
+    arm(12000);
     if (settings.get('voice.provider') === 'gemini' && getApiKey()) speakNatural(text, gen);
     else listenerCmd({ type: 'speak', text });
   });
 }
+let speakSafety = null;
 
 async function speakNatural(text, gen) {
   const chunks = chunkText(text);
@@ -231,15 +241,16 @@ async function speakNatural(text, gen) {
 function stopSpeaking() {
   speakGen++;
   listenerCmd({ type: 'stop-speaking' });
+  if (speakResolve) speakResolve();
 }
 
 /** Record one spoken command. already: the listener started recording by itself (barge-in). */
-function listen(waitSeconds, { chime = false, already = false } = {}) {
+function listen(waitSeconds, { chime = false, already = false, afterSpeech = false } = {}) {
   return new Promise((resolve) => {
     if (!micReady) return resolve(null);
     if (listenResolve) listenResolve(null);
     listenResolve = resolve;
-    if (!already) listenerCmd({ type: 'record', waitSeconds, chime });
+    if (!already) listenerCmd({ type: 'record', waitSeconds, chime, afterSpeech });
   });
 }
 
@@ -261,7 +272,7 @@ async function transcribe(wav) {
 // ---------- Conversation flow ----------
 const MULTI_STEP = /\b(and|then|after that|afterwards|also|plus|aur|phir|uske baad|aur phir)\b|[.;]\s+\S/i;
 
-async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bargedIn = false } = {}) {
+async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bargedIn = false, afterSpeech = false } = {}) {
   if (chime === undefined) chime = !followUp && !bargedIn; // hotkey / Talk button: same cue as a clap
   if (!getApiKey()) {
     toast('Add your Gemini API key first', 'error');
@@ -273,7 +284,7 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
   if (!bargedIn) stopSpeaking();
   notch({ mode: 'listening', text: bargedIn ? 'Go on…' : prompt });
   const seq = ++flow.listenSeq;
-  const rec = await listen(followUp ? settings.get('wake.followUpSeconds') : 8, { chime, already: bargedIn });
+  const rec = await listen(followUp ? settings.get('wake.followUpSeconds') : 8, { chime, already: bargedIn, afterSpeech });
   if (seq !== flow.listenSeq || flow.phase !== 'listening') return; // something else took over
   if (!rec) {
     goIdle();
@@ -323,7 +334,11 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
     res = await assistant.handle('', {
       source: 'voice',
       audio: wav64,
-      quickOk: () => heard !== null && heard !== '' && !MULTI_STEP.test(heard)
+      // Needs the transcript to rule out multi-step requests; it usually lands first, but give it a moment.
+      quickOk: async () => {
+        if (heard === null) await Promise.race([transcriptP, new Promise((r) => setTimeout(r, 700))]);
+        return !!heard && !MULTI_STEP.test(heard);
+      }
     });
   } catch (e) {
     if (routed || flow.turn !== turn) return;
@@ -419,10 +434,8 @@ async function deliverReply(res, { heard, source, turn }) {
   await speak(reply, { interruptible: source === 'voice' });
   if (flow.phase !== 'reply' || flow.turn !== turn) return { reply };
   if (source === 'voice' && !ghost.running) {
-    // Conversation mode: keep listening for a follow-up, no need to clap again.
-    setTimeout(() => {
-      if (flow.phase === 'reply' && flow.turn === turn && !ghost.running) voiceTurn({ prompt: 'Anything else?', followUp: true });
-    }, 250);
+    // Conversation mode: keep listening for a follow-up straight away, no need to clap again.
+    voiceTurn({ prompt: 'Anything else?', followUp: true, afterSpeech: true });
   } else {
     collapseLater(Math.min(14000, 5000 + reply.length * 40));
   }
@@ -502,7 +515,8 @@ async function onDoubleClap() {
   }
 
   flow.phase = 'greet';
-  const w = await quickWeather();
+  // Weather is cached after the first lookup; never hold the greeting for more than a moment.
+  const w = await Promise.race([quickWeather(), new Promise((r) => setTimeout(() => r(null), 600))]);
   if (flow.phase !== 'greet') return;
   const reminder = nextReminderLine();
   const cond = w ? String(w.condition).toLowerCase() : '';
@@ -516,7 +530,7 @@ async function onDoubleClap() {
     line
   });
   await speak(spoken, { interruptible: true });
-  if (flow.phase === 'greet') voiceTurn({ prompt: 'Listening…', followUp: true });
+  if (flow.phase === 'greet') voiceTurn({ prompt: 'Listening…', followUp: true, afterSpeech: true });
 }
 
 // ---------- Confirmations (buttons or voice) ----------
@@ -974,7 +988,12 @@ function wireIpc() {
           r(null);
         }
         break;
+      case 'speak-start':
+        // ~14 characters a second, plus slack; slower speaking rates get more.
+        if (speakSafety) speakSafety.arm(3000 + (speakSafety.len * 85) / Math.max(0.5, settings.get('voice.rate') || 1));
+        break;
       case 'speak-end':
+        if (ev.gen !== undefined && ev.gen !== speakGen) break; // the end of a voice we already moved past
         if (speakResolve) {
           const r = speakResolve;
           speakResolve = null;

@@ -215,7 +215,7 @@ class Assistant {
         }
         this.history.push({ role: 'user', parts: responseParts });
         // Simple, successful actions: confirm right away instead of asking the model to phrase it.
-        if (quick.every(Boolean) && quickOk()) {
+        if (quick.every(Boolean) && (await quickOk())) {
           reply = res.text || [...new Set(quick)].slice(0, 2).join(' ');
           this.history.push({ role: 'model', parts: [{ text: reply }] });
           break;
