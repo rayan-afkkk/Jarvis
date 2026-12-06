@@ -4,6 +4,79 @@ const os = require('os');
 const { functionResponsePart } = require('./gemini');
 
 const MAX_ROUNDS = 8;
+const AUDIO_NOTE =
+  '(Voice message above. Listen carefully: it may mix English, Urdu and Hindi, and may have background noise. ' +
+  'If you genuinely could not make out what they want, ask a short clarifying question instead of guessing.)';
+
+function shortTime(ms) {
+  const d = new Date(ms);
+  const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return t;
+  const tmr = new Date(today.getTime() + 86400000);
+  if (d.toDateString() === tmr.toDateString()) return `${t} tomorrow`;
+  return `${t} on ${d.toLocaleDateString([], { weekday: 'long' })}`;
+}
+
+function spokenDuration(sec) {
+  sec = Math.round(Number(sec) || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const part = (n, w) => (n ? `${n} ${w}${n === 1 ? '' : 's'}` : '');
+  return [part(h, 'hour'), part(m, 'minute'), h ? '' : part(s, 'second')].filter(Boolean).join(' ') || '0 seconds';
+}
+
+/**
+ * A spoken confirmation for simple actions, so we can skip a second model round trip.
+ * Returns null when the model should phrase the answer itself (info lookups, errors, nothing found).
+ */
+function quickReply(name, args = {}, result = {}) {
+  if (!result || result.error || result.cancelled) return null;
+  switch (name) {
+    case 'open_app':
+      return `Opened ${result.opened || args.name}.`;
+    case 'close_app':
+      return `Closed ${result.closed || args.name}.`;
+    case 'open_path':
+      return `Opened ${String(result.opened || '').split(/[\\/]/).pop() || 'it'}.`;
+    case 'open_url':
+      return 'Opened it.';
+    case 'web_search':
+      return args.site === 'youtube' ? "Here's YouTube." : 'Here you go.';
+    case 'play_youtube':
+      return result.playing ? 'Playing it.' : "Here's what YouTube found.";
+    case 'media_control':
+      return { play: 'Playing.', pause: 'Paused.', next: 'Skipped.', previous: 'Going back.' }[args.action] || 'Done.';
+    case 'volume':
+      if (args.action === 'mute') return 'Muted.';
+      if (args.action === 'unmute') return 'Unmuted.';
+      return result.volume != null ? `Volume ${result.volume}.` : 'Done.';
+    case 'set_timer':
+      return `Timer set for ${spokenDuration(args.seconds)}.`;
+    case 'set_reminder':
+      if (args.minutes_from_now != null) return `I'll remind you in ${spokenDuration(Number(args.minutes_from_now) * 60)}.`;
+      return args.at ? `I'll remind you at ${shortTime(new Date(args.at).getTime())}.` : 'Reminder set.';
+    case 'cancel_reminder':
+      return result.cancelled ? 'Cancelled.' : null;
+    case 'remember':
+      return 'Got it.';
+    case 'forget':
+      return result.removed ? 'Forgotten.' : null;
+    case 'lock_screen':
+      return 'Locking.';
+    case 'take_screenshot':
+      return 'Screenshot saved.';
+    case 'clipboard':
+      return args.action === 'write' ? 'Copied.' : null;
+    case 'start_ghost_task':
+      return 'On it.';
+    case 'teach_ghost':
+      return "Got it. The ghost will remember that.";
+    case 'run_routine':
+      return result.sayToUser || (result.ran ? `${result.ran} is on.` : null);
+    default:
+      return null;
+  }
+}
 const HISTORY_IDLE_RESET_MS = 10 * 60 * 1000;
 
 function osName() {
@@ -93,9 +166,11 @@ class Assistant {
   }
 
   /**
-   * Handle one user message. Returns { reply, actions }.
+   * Handle one user message: text, or a recorded voice clip (audio = base64 WAV) that the model hears
+   * directly. Returns { reply, actions, userTurn }.
+   * quickOk() says whether a simple action may be confirmed locally, skipping the second round trip.
    */
-  async handle(text, { source = 'voice' } = {}) {
+  async handle(text, { source = 'voice', audio = null, quickOk = () => false } = {}) {
     if (Date.now() - this.lastAt > HISTORY_IDLE_RESET_MS) this.reset();
     this.lastAt = Date.now();
     this.cancel();
@@ -103,7 +178,11 @@ class Assistant {
     this.controller = controller;
 
     const tools = this.tools.enabledDeclarations();
-    this.history.push({ role: 'user', parts: [{ text: source === 'typed' ? text : `(spoken) ${text}` }] });
+    const userTurn = audio
+      ? { role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: audio } }, { text: AUDIO_NOTE }] }
+      : { role: 'user', parts: [{ text: source === 'typed' ? text : `(spoken) ${text}` }] };
+    this.history.push(userTurn);
+    this.currentTurn = userTurn;
     const actions = [];
     let reply = '';
 
@@ -117,21 +196,30 @@ class Assistant {
           thinkingLevel: 'low',
           signal: controller.signal
         });
+        if (controller.signal.aborted) throw Object.assign(new Error('Cancelled.'), { status: -1 });
         if (res.content.parts && res.content.parts.length) this.history.push(res.content);
 
         if (!res.calls.length) {
-          reply = res.text || (actions.length ? 'Done.' : "Sorry, I didn't catch a useful answer there.");
+          reply = res.text || (actions.length ? 'Done.' : "Sorry, I didn't catch that. Say it again?");
           break;
         }
 
         const responseParts = [];
+        const quick = [];
         for (const call of res.calls) {
           this.onStatus({ type: 'tool', name: call.name, args: call.args });
           const result = await this.tools.run(call.name, call.args);
           actions.push({ name: call.name, args: call.args, result });
           responseParts.push(functionResponsePart(call.name, result, call.id));
+          quick.push(quickReply(call.name, call.args, result));
         }
         this.history.push({ role: 'user', parts: responseParts });
+        // Simple, successful actions: confirm right away instead of asking the model to phrase it.
+        if (quick.every(Boolean) && quickOk()) {
+          reply = res.text || [...new Set(quick)].slice(0, 2).join(' ');
+          this.history.push({ role: 'model', parts: [{ text: reply }] });
+          break;
+        }
         if (round === MAX_ROUNDS - 1) reply = 'Done.';
       }
     } catch (e) {
@@ -145,6 +233,12 @@ class Assistant {
     this._trimHistory();
     return { reply, actions };
   }
+
+  /** Swap a voice clip in the history for its transcript once we have it (keeps later requests small). */
+  setHeard(turn, transcript) {
+    if (!turn || !transcript) return;
+    turn.parts = [{ text: `(spoken) ${transcript}` }];
+  }
 }
 
-module.exports = { Assistant };
+module.exports = { Assistant, quickReply, spokenDuration };

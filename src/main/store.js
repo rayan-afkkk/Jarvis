@@ -64,7 +64,7 @@ class JsonStore {
 const DEFAULT_SETTINGS = {
   apiKeyEnc: '',
   apiKeyPlain: '',
-  settingsVersion: 2,
+  settingsVersion: 3,
   chatModel: 'gemini-flash-latest',
   ghostModel: 'gemini-flash-latest', // fast mode
   ghostSmartModel: 'gemini-pro-latest', // used when ghostSmart is on
@@ -83,7 +83,9 @@ const DEFAULT_SETTINGS = {
     clapSensitivity: 0.6,
     hotkeyEnabled: true,
     hotkey: 'CommandOrControl+Shift+Space',
-    followUpSeconds: 6
+    followUpSeconds: 8,
+    spokenGreeting: false, // greet in the notch and start listening at once; true also says it out loud
+    bargeIn: true // talk over Jarvis to interrupt it
   },
   voice: {
     enabled: true,
@@ -143,16 +145,23 @@ const DEFAULT_SETTINGS = {
 };
 
 /** Bring settings saved by older versions up to date. Returns true when something changed. */
+const OLD_DEFAULT_STYLE = 'Calm, low and confident, like a sharp modern assistant. Natural conversational pace, relaxed, not theatrical.';
+
 function migrateSettings(store) {
   // Read the raw file: defaults are already merged into store.data.
   const raw = store._read();
-  const v = raw.settingsVersion || (Object.keys(raw).length ? 1 : 2);
-  if (v >= 2) return false;
-  // v2: plainer persona (no "sir" by default) and a fast ghost by default.
-  if (store.get('userTitle') === 'sir') store.data.userTitle = '';
-  if (store.get('ghostModel') === 'gemini-pro-latest') store.data.ghostModel = 'gemini-flash-latest';
-  if (store.get('voice.pitch') === 0.95) store.data.voice.pitch = 1.0;
-  store.data.settingsVersion = 2;
+  const v = raw.settingsVersion || (Object.keys(raw).length ? 1 : 3);
+  if (v >= 3) return false;
+  if (v < 2) {
+    // v2: plainer persona (no "sir" by default) and a fast ghost by default.
+    if (store.get('userTitle') === 'sir') store.data.userTitle = '';
+    if (store.get('ghostModel') === 'gemini-pro-latest') store.data.ghostModel = 'gemini-flash-latest';
+    if (store.get('voice.pitch') === 0.95) store.data.voice.pitch = 1.0;
+  }
+  // v3: listen straight after the clap, a longer follow-up window, and no delivery prompt by default.
+  if (store.get('wake.followUpSeconds') === 6) store.data.wake.followUpSeconds = 8;
+  if (store.get('voice.style') === OLD_DEFAULT_STYLE) store.data.voice.style = '';
+  store.data.settingsVersion = 3;
   store.save();
   return true;
 }

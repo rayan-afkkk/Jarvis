@@ -272,8 +272,18 @@ const system = {
 // ---------- Apps ----------
 let appCache = { at: 0, list: [] };
 
+let appRefresh = null;
 async function listApps() {
-  if (Date.now() - appCache.at < 10 * 60 * 1000 && appCache.list.length) return appCache.list;
+  if (appCache.list.length) {
+    // Serve the cached list instantly; refresh it in the background when it's getting old.
+    if (Date.now() - appCache.at > 10 * 60 * 1000 && !appRefresh) appRefresh = loadApps().finally(() => (appRefresh = null));
+    return appCache.list;
+  }
+  if (!appRefresh) appRefresh = loadApps().finally(() => (appRefresh = null));
+  return appRefresh;
+}
+
+async function loadApps() {
   let list = [];
   if (PLATFORM === 'win32') {
     const res = await winHelper.call('apps', {}, 30000).catch(() => []);

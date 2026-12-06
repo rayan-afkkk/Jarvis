@@ -38,6 +38,16 @@ function parseResponse(json) {
   return { content, text, calls, finishReason: cand && cand.finishReason, blocked: !cand };
 }
 
+function audioParts(json) {
+  const parts = (json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
+  return parts
+    .filter((p) => p.inlineData && p.inlineData.data)
+    .map((p) => {
+      const mime = p.inlineData.mimeType || '';
+      return { data: p.inlineData.data, sampleRate: Number((mime.match(/rate=(\d+)/) || [])[1]) || 24000, wav: /wav/i.test(mime) };
+    });
+}
+
 function functionResponsePart(name, response, id) {
   const fr = { name, response: response && typeof response === 'object' ? response : { result: response } };
   if (id) fr.id = id;
@@ -108,26 +118,88 @@ class Gemini {
     }
   }
 
+  _ttsBody(text, voice, style) {
+    const body = {
+      contents: [{ role: 'user', parts: [{ text }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+      }
+    };
+    // Delivery notes go in the system instruction so they are never read out loud.
+    if (style) body.systemInstruction = { parts: [{ text: `Voice direction (do not read this aloud): ${style}` }] };
+    return body;
+  }
+
   /** Text-to-speech. Returns { data: base64 PCM16 mono, sampleRate } (or WAV bytes with wav: true). */
-  async tts({ model, text, voice, signal }) {
+  async tts({ model, text, voice, style, signal }) {
     const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`;
-    const json = await this._post(
-      url,
-      {
-        contents: [{ role: 'user', parts: [{ text }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
-        }
-      },
-      { signal, timeoutMs: 30000, retries: 1 }
-    );
-    const parts = (json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
-    const audio = parts.find((p) => p.inlineData && p.inlineData.data);
+    const json = await this._post(url, this._ttsBody(text, voice, style), { signal, timeoutMs: 30000, retries: 1 });
+    const audio = audioParts(json)[0];
     if (!audio) throw new GeminiError('The voice model returned no audio.', 0);
-    const mime = audio.inlineData.mimeType || '';
-    const rate = Number((mime.match(/rate=(\d+)/) || [])[1]) || 24000;
-    return { data: audio.inlineData.data, sampleRate: rate, wav: /wav/i.test(mime) };
+    return audio;
+  }
+
+  /**
+   * Streaming text-to-speech: calls onAudio({ data, sampleRate, wav }) for each piece as it arrives,
+   * so playback can start before the whole sentence is synthesized.
+   */
+  async ttsStream({ model, text, voice, style, signal, onAudio }) {
+    const key = this.getApiKey();
+    if (!key) throw new GeminiError('No Gemini API key yet. Add it in Settings.', 0);
+    const url = `${BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+    const timeout = AbortSignal.timeout(30000);
+    const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(this._ttsBody(text, voice, style)),
+        signal: sig
+      });
+    } catch (e) {
+      if (signal && signal.aborted) throw new GeminiError('Cancelled.', -1);
+      throw new GeminiError(`Network error: ${e.message}`, 0);
+    }
+    if (!res.ok) {
+      const json = await res.json().catch(() => null);
+      throw new GeminiError(friendlyError(res.status, json), res.status);
+    }
+    let count = 0;
+    const handle = (line) => {
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      let json;
+      try {
+        json = JSON.parse(payload);
+      } catch {
+        return;
+      }
+      for (const a of audioParts(json)) {
+        count++;
+        onAudio(a);
+      }
+    };
+    const decoder = new TextDecoder();
+    let buf = '';
+    try {
+      for await (const chunk of res.body) {
+        buf += decoder.decode(chunk, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          handle(buf.slice(0, nl).replace(/\r$/, ''));
+          buf = buf.slice(nl + 1);
+        }
+      }
+      handle(buf);
+    } catch (e) {
+      if (signal && signal.aborted) throw new GeminiError('Cancelled.', -1);
+      throw new GeminiError(`Voice stream broke: ${e.message}`, 0);
+    }
+    if (!count) throw new GeminiError('The voice model returned no audio.', 0);
+    return count;
   }
 
   async transcribe(model, wavBase64, signal) {
@@ -135,6 +207,7 @@ class Gemini {
       model,
       signal,
       timeoutMs: 30000,
+      thinkingLevel: 'minimal', // transcription needs no reasoning; this saves seconds
       contents: [
         {
           role: 'user',

@@ -55,6 +55,14 @@
             <div class="col grow"><span class="t">Hotkey <kbd id="hotkeyLabel"></kbd></span><span class="muted small">For quiet places</span></div>
             <button class="switch" role="switch" aria-checked="false" aria-label="Hotkey" data-setting="wake.hotkeyEnabled"></button>
           </div>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Talk over Jarvis</span><span class="muted small">Start speaking and it stops to listen</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Talk over Jarvis" data-setting="wake.bargeIn"></button>
+          </div>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Say the greeting out loud</span><span class="muted small">Off: a chime, and it listens straight away</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Say the greeting out loud" data-setting="wake.spokenGreeting"></button>
+          </div>
           <div class="col">
             <div class="row small muted"><label for="sens" class="grow">Clap sensitivity</label><span id="sensVal"></span></div>
             <input id="sens" type="range" min="0" max="100" step="1">

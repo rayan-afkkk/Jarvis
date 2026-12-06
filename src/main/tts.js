@@ -36,7 +36,10 @@ const GEMINI_VOICES = [
   ['Sadachbia', 'Lively']
 ];
 
-const DEFAULT_STYLE = 'Calm, low and confident, like a sharp modern assistant. Natural conversational pace, relaxed, not theatrical.';
+// The chosen voice already sounds calm. A delivery note is optional and goes in the system
+// instruction, never in the spoken text: TTS models sometimes read prompt text out loud.
+const DEFAULT_STYLE = '';
+const STYLE_HINT = 'e.g. relaxed and warm, a little slower';
 
 /** Split text into speakable chunks; the first is short so playback starts fast. */
 function chunkText(text, firstMax = 120, max = 260) {
@@ -73,7 +76,7 @@ class Tts {
     this.settings = settings;
     this.model = null;
     this.cache = new Map();
-    this.failures = 0;
+    this.styleUnsupported = false;
   }
 
   async resolveModel(force = false) {
@@ -91,29 +94,63 @@ class Tts {
     return this.model;
   }
 
-  async synth(text, signal) {
+  _style() {
+    if (this.styleUnsupported) return '';
+    return String(this.settings.get('voice.style') || DEFAULT_STYLE).trim();
+  }
+
+  /**
+   * Speak `text`, handing each audio piece to onPiece as soon as it arrives.
+   * Resolves with all pieces ([{ data, sampleRate, wav }]); repeated lines come from the cache.
+   */
+  async stream(text, onPiece = () => {}, signal) {
     const voice = this.settings.get('voice.geminiVoice') || 'Charon';
-    const style = (this.settings.get('voice.style') || DEFAULT_STYLE).trim();
+    const style = this._style();
     const key = `${voice}|${style}|${text}`;
-    if (this.cache.has(key)) return this.cache.get(key);
+    const hit = this.cache.get(key);
+    if (hit) {
+      hit.forEach((p) => onPiece(p));
+      return hit;
+    }
+    const pieces = [];
+    const push = (p) => {
+      pieces.push(p);
+      onPiece(p);
+    };
+    const attempt = async (model) => {
+      const args = { model, text, voice, style: style || undefined, signal };
+      if (this.gemini.ttsStream) await this.gemini.ttsStream({ ...args, onAudio: push });
+      else push(await this.gemini.tts(args));
+    };
     const model = await this.resolveModel();
-    const prompt = `Speak this in the following style: ${style}\n\n${text}`;
-    let res;
     try {
-      res = await this.gemini.tts({ model, text: prompt, voice, signal });
+      await attempt(model);
     } catch (e) {
+      if (pieces.length) throw e; // already playing; don't restart mid-sentence
+      if (e.status === 400 && style && !this.styleUnsupported) {
+        // This voice model doesn't take a delivery note; speak without it.
+        this.styleUnsupported = true;
+        return this.stream(text, onPiece, signal);
+      }
       // The chosen model may have been retired: rediscover once, then retry.
       if (e.status === 404 && this.settings.get('voice.ttsModel') !== model) {
         this.model = null;
         const next = await this.resolveModel(true);
-        if (next !== model) res = await this.gemini.tts({ model: next, text: prompt, voice, signal });
-        else throw e;
+        if (next === model) throw e;
+        await attempt(next);
       } else throw e;
     }
-    this.cache.set(key, res);
-    if (this.cache.size > 40) this.cache.delete(this.cache.keys().next().value);
-    return res;
+    if (!pieces.length) throw Object.assign(new Error('The voice model returned no audio.'), { status: 0 });
+    this.cache.set(key, pieces);
+    if (this.cache.size > 60) this.cache.delete(this.cache.keys().next().value);
+    return pieces;
+  }
+
+  /** Whole-clip synthesis (kept for callers that want one buffer). */
+  async synth(text, signal) {
+    const pieces = await this.stream(text, () => {}, signal);
+    return pieces[0];
   }
 }
 
-module.exports = { Tts, chunkText, GEMINI_VOICES, DEFAULT_STYLE, FALLBACK_TTS_MODELS, versionScore };
+module.exports = { Tts, chunkText, GEMINI_VOICES, DEFAULT_STYLE, STYLE_HINT, FALLBACK_TTS_MODELS, versionScore };

@@ -10,30 +10,38 @@
     mode: 'idle', // idle | recording | paused
     ctx: null,
     detector: null,
-    config: { clap: true, sensitivity: 0.6, followUpSeconds: 6, voice: { enabled: true, name: '', rate: 1, pitch: 0.95 } },
+    config: { clap: true, sensitivity: 0.6, followUpSeconds: 8, bargeIn: true, voice: { enabled: true, name: '', rate: 1, pitch: 0.95 } },
     rec: null,
     meter: false,
     lastMeterAt: 0,
     speaking: false,
-    speakQueue: 0
+    speakQueue: 0,
+    bargeOn: false, // main arms this while a reply is playing, so talking over Jarvis interrupts it
+    barge: { score: 0, noise: 0.01, pre: [] },
+    cleanMic: false
   };
 
   const emit = (type, data = {}) => api.send('listener:event', { type, ...data });
 
-  async function initAudio() {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
-    });
-    const ctx = new AudioContext({ latencyHint: 'interactive' });
-    state.ctx = ctx;
+  async function tap(ctx, stream, onFrames) {
     const src = ctx.createMediaStreamSource(stream);
-    await ctx.audioWorklet.addModule('frame-tap.worklet.js');
     const node = new AudioWorkletNode(ctx, 'frame-tap');
     src.connect(node);
     // Keep the graph pulling without making sound.
     const sink = ctx.createGain();
     sink.gain.value = 0;
     node.connect(sink).connect(ctx.destination);
+    node.port.onmessage = (e) => onFrames(e.data);
+  }
+
+  async function initAudio() {
+    // Raw mic for clap detection: echo cancelling and noise suppression would flatten the clap.
+    const raw = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
+    });
+    const ctx = new AudioContext({ latencyHint: 'interactive' });
+    state.ctx = ctx;
+    await ctx.audioWorklet.addModule('frame-tap.worklet.js');
 
     state.detector = new window.ClapDetector({
       sampleRate: ctx.sampleRate,
@@ -44,8 +52,28 @@
       }
     });
 
-    node.port.onmessage = (e) => onFrame(e.data);
-    emit('audio-ready', { sampleRate: ctx.sampleRate });
+    // Clean mic for speech: echo cancellation removes Jarvis's own voice (so you can talk over it),
+    // noise suppression and auto gain make quiet or noisy rooms much easier to understand.
+    let clean = null;
+    try {
+      clean = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+      });
+      const st = clean.getAudioTracks()[0].getSettings();
+      state.cleanMic = st.echoCancellation !== false;
+    } catch {
+      clean = null;
+    }
+    if (clean) {
+      await tap(ctx, raw, (f) => onRawFrame(f));
+      await tap(ctx, clean, (f) => onSpeechFrame(f));
+    } else {
+      await tap(ctx, raw, (f) => {
+        onRawFrame(f);
+        onSpeechFrame(f);
+      });
+    }
+    emit('audio-ready', { sampleRate: ctx.sampleRate, cleanMic: state.cleanMic });
   }
 
   function rmsOf(frame) {
@@ -54,37 +82,90 @@
     return Math.sqrt(s / frame.length);
   }
 
-  function onFrame(frame) {
+  function onRawFrame(frame) {
+    if (state.mode === 'idle' && !state.speaking) state.detector.process(frame);
+  }
+
+  function onSpeechFrame(frame) {
     const rms = rmsOf(frame);
     const now = performance.now();
     if (state.meter && now - state.lastMeterAt > 50) {
       state.lastMeterAt = now;
       emit('level', { rms });
     }
-    if (state.mode === 'idle') {
-      if (!state.speaking) state.detector.process(frame);
-      return;
+    if (state.mode === 'recording') return onRecordFrame(frame, rms, now);
+    // Only over the natural voice (which echo cancelling can remove), and not in the first moments
+    // of playback while the canceller settles.
+    if (state.mode === 'idle' && state.speaking && state.bargeOn && state.config.bargeIn && state.cleanMic && pcm.started && now - pcm.startedAt > 450) {
+      watchBargeIn(frame, rms, now);
     }
-    if (state.mode === 'recording') onRecordFrame(frame, rms, now);
+  }
+
+  // ---------- Talking over Jarvis ----------
+  function watchBargeIn(frame, rms, now) {
+    const b = state.barge;
+    b.pre.push(frame);
+    if (b.pre.length > 28) b.pre.shift();
+    // Needs ~150 ms of clear speech well above what's left of our own voice after echo cancelling.
+    const threshold = Math.max(0.035, b.noise * 5);
+    if (rms > threshold) b.score += 1;
+    else {
+      b.score = Math.max(0, b.score - 1);
+      b.noise = b.noise * 0.97 + rms * 0.03;
+    }
+    if (b.score < 14) return;
+    b.score = 0;
+    const pre = b.pre;
+    b.pre = [];
+    // Silence ourselves, then keep recording what they're saying (including the start we buffered).
+    pcmReset(pcm.gen + 1);
+    stopSpeaking(true);
+    state.speaking = false;
+    startRecording({ waitSeconds: 8, preroll: pre, speaking: true, now });
+    emit('barge-in');
   }
 
   // ---------- Recording a command ----------
   function startRecording(opts = {}) {
     if (!state.ctx) return emit('error', { message: 'Microphone is not ready.' });
-    stopSpeaking();
+    if (!opts.speaking) stopSpeaking();
     state.mode = 'recording';
+    const now = opts.now || performance.now();
     state.rec = {
-      chunks: [],
+      chunks: opts.speaking ? [...(opts.preroll || [])] : [],
       pre: [],
-      started: performance.now(),
-      speechAt: 0,
-      lastVoiceAt: 0,
+      started: now,
+      speechAt: opts.speaking ? now : 0,
+      lastVoiceAt: opts.speaking ? now : 0,
       voicedFrames: 0,
       noise: 0.006,
-      waitMs: (opts.waitSeconds || state.config.followUpSeconds || 6) * 1000,
-      maxMs: 15000
+      // The wake chime must not count as speech: skip ~270 ms of audio (counted in frames, not wall
+      // time, so a busy moment can't shorten it).
+      skipFrames: opts.chime ? Math.ceil((0.27 * state.ctx.sampleRate) / 512) : 0,
+      waitMs: (opts.waitSeconds || state.config.followUpSeconds || 8) * 1000,
+      maxMs: 20000
     };
+    if (opts.chime) chime();
     emit('recording-start');
+  }
+
+  // Soft two-note "I'm listening" cue, so you can start talking the moment you hear it.
+  function chime() {
+    const ctx = state.ctx;
+    if (!ctx) return;
+    const t0 = ctx.currentTime + 0.01;
+    [[880, 0], [1318.5, 0.085]].forEach(([f, d]) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0, t0 + d);
+      g.gain.linearRampToValueAtTime(0.07, t0 + d + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.22);
+      o.connect(g).connect(ctx.destination);
+      o.start(t0 + d);
+      o.stop(t0 + d + 0.25);
+    });
   }
 
   function onRecordFrame(frame, rms, now) {
@@ -97,6 +178,10 @@
       // Keep ~300 ms of pre-roll so the first syllable isn't cut.
       r.pre.push(frame);
       if (r.pre.length > 28) r.pre.shift();
+      if (r.skipFrames > 0) {
+        r.skipFrames--;
+        return;
+      }
       if (!voiced) r.noise = r.noise * 0.95 + rms * 0.05;
       r.voicedFrames = voiced ? r.voicedFrames + 1 : 0;
       if (r.voicedFrames >= 3) {
@@ -119,7 +204,8 @@
       r.lastLevelAt = now;
       emit('speech-level', { rms: Math.min(1, rms * 8) });
     }
-    if (now - r.lastVoiceAt > 1100 || now - r.speechAt > r.maxMs) finishRecording();
+    // ~0.8 s of silence ends the command: quick, but still allows a breath mid-sentence.
+    if (now - r.lastVoiceAt > 800 || now - r.speechAt > r.maxMs) finishRecording();
   }
 
   function finishRecording() {
@@ -216,6 +302,7 @@
   }
 
   // ---------- Natural voice: PCM chunks streamed from main ----------
+  let pcmChain = Promise.resolve();
   const pcm = { gen: 0, sources: [], nextAt: 0, pending: 0, lastQueued: false, started: false };
 
   function pcmReset(gen) {
@@ -248,11 +335,10 @@
       buffer = ctx.createBuffer(1, samples.length, msg.rate || 24000);
       const ch = buffer.getChannelData(0);
       for (let i = 0; i < samples.length; i++) ch[i] = samples[i] / 32768;
-      // 8 ms fade in/out removes clicks between chunks.
-      const f = Math.min(Math.floor(buffer.sampleRate * 0.008), Math.floor(ch.length / 2));
-      for (let i = 0; i < f; i++) {
-        ch[i] *= i / f;
-        ch[ch.length - 1 - i] *= i / f;
+      // Streamed pieces of one sentence are sample-continuous; only a sentence start gets a fade-in.
+      if (msg.first !== false) {
+        const f = Math.min(Math.floor(buffer.sampleRate * 0.006), Math.floor(ch.length / 2));
+        for (let i = 0; i < f; i++) ch[i] *= i / f;
       }
     }
     if (msg.gen !== pcm.gen) return;
@@ -260,14 +346,17 @@
     src.buffer = buffer;
     src.playbackRate.value = state.config.voice.rate || 1;
     src.connect(ctx.destination);
-    const at = Math.max(ctx.currentTime + 0.03, pcm.nextAt);
+    // A short head start absorbs network jitter between streamed pieces; sentences get a small breath.
+    const gap = msg.first && pcm.started ? 0.05 : 0;
+    const at = Math.max(ctx.currentTime + (pcm.started ? 0.02 : 0.09), pcm.nextAt + gap);
     src.start(at);
-    pcm.nextAt = at + buffer.duration / src.playbackRate.value + 0.06;
+    pcm.nextAt = at + buffer.duration / src.playbackRate.value;
     pcm.sources.push(src);
     pcm.pending++;
     if (msg.last) pcm.lastQueued = true;
     if (!pcm.started) {
       pcm.started = true;
+      pcm.startedAt = performance.now();
       state.speaking = true;
       emit('speak-start');
     }
@@ -290,6 +379,10 @@
       case 'record':
         startRecording(msg);
         break;
+      case 'barge':
+        state.bargeOn = !!msg.on;
+        state.barge.score = 0;
+        break;
       case 'cancel-record':
         cancelRecording();
         break;
@@ -311,17 +404,19 @@
         pcmReset(msg.gen);
         break;
       case 'pcm':
-        pcmChunk(msg).catch((e) => emit('error', { message: `Voice playback failed: ${e.message}` }));
+        // Serialized so streamed pieces are scheduled strictly in arrival order.
+        pcmChain = pcmChain.then(() => pcmChunk(msg)).catch((e) => emit('error', { message: `Voice playback failed: ${e.message}` }));
         break;
       case 'pcm-end':
-        // Nothing more is coming for this generation (e.g. synthesis failed midway).
-        if (msg.gen === pcm.gen) {
+        // Nothing more is coming for this generation.
+        pcmChain = pcmChain.then(() => {
+          if (msg.gen !== pcm.gen) return;
           pcm.lastQueued = true;
           if (pcm.pending <= 0) {
             state.speaking = false;
             emit('speak-end');
           }
-        }
+        });
         break;
       case 'meter':
         state.meter = !!msg.on;

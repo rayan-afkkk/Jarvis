@@ -12,7 +12,7 @@ const { Assistant } = require('./assistant');
 const { createTools, addLesson } = require('./tools');
 const { Scheduler } = require('./scheduler');
 const { GhostAgent } = require('./ghost');
-const { Tts, chunkText, GEMINI_VOICES, DEFAULT_STYLE } = require('./tts');
+const { Tts, chunkText, GEMINI_VOICES, STYLE_HINT } = require('./tts');
 const weather = require('./weather');
 const platform = require('./platform');
 const { bestMatch } = require('./util/fuzzy');
@@ -59,6 +59,7 @@ const flow = {
   collapseTimer: null,
   notchState: { mode: 'idle' },
   turn: 0,
+  listenSeq: 0, // bumps whenever a listen starts or is cancelled, so stale voice turns bow out
   confirmPending: null
 };
 
@@ -149,19 +150,23 @@ function listenerCmd(msg) {
 let speakGen = 0;
 let ttsWarned = false;
 
-function speak(text) {
+function speak(text, { interruptible = false } = {}) {
   return new Promise((resolve) => {
     text = String(text || '').trim();
     if (!text || !settings.get('voice.enabled') || !listenerWin) return resolve();
     if (speakResolve) speakResolve();
-    speakResolve = resolve;
+    const done = () => {
+      if (speakResolve === done) speakResolve = null;
+      listenerCmd({ type: 'barge', on: false });
+      resolve();
+    };
+    speakResolve = done;
     const gen = ++speakGen;
+    // While a reply plays, talking over it interrupts (see the 'barge-in' event).
+    listenerCmd({ type: 'barge', on: !!interruptible });
     // Safety net in case the voice engine never reports back.
     setTimeout(() => {
-      if (speakResolve === resolve) {
-        speakResolve = null;
-        resolve();
-      }
+      if (speakResolve === done) done();
     }, 15000 + text.length * 110);
     if (settings.get('voice.provider') === 'gemini' && getApiKey()) speakNatural(text, gen);
     else listenerCmd({ type: 'speak', text });
@@ -171,27 +176,56 @@ function speak(text) {
 async function speakNatural(text, gen) {
   const chunks = chunkText(text);
   listenerCmd({ type: 'pcm-begin', gen });
-  // Synthesize every chunk at once; play them in order as they arrive.
-  const jobs = chunks.map((c) => tts.synth(c));
-  jobs.forEach((j) => j.catch(() => {}));
-  for (let i = 0; i < chunks.length; i++) {
-    let audio;
-    try {
-      audio = await jobs[i];
-    } catch (e) {
-      if (gen !== speakGen) return;
-      if (!ttsWarned) {
-        ttsWarned = true;
-        log(`Natural voice failed (${e.message}). Using the system voice for now.`);
+  // Every sentence streams at once; audio is forwarded strictly in sentence order, live for the
+  // sentence that is playing and buffered for the ones after it.
+  const slots = chunks.map(() => ({ pieces: [], done: false, failed: null }));
+  let cur = 0;
+  let sentAny = false;
+  const flush = () => {
+    while (cur < slots.length) {
+      const s = slots[cur];
+      while (s.pieces.length) {
+        const p = s.pieces.shift();
+        if (gen !== speakGen) return;
+        listenerCmd({ type: 'pcm', gen, data: p.data, rate: p.sampleRate, wav: p.wav, first: !!p.first });
+        sentAny = true;
       }
-      if (i === 0) listenerCmd({ type: 'speak', text });
-      else listenerCmd({ type: 'pcm-end', gen });
-      return;
+      if (!s.done) return;
+      cur++;
     }
-    if (gen !== speakGen) return;
-    ttsWarned = false;
-    listenerCmd({ type: 'pcm', gen, data: audio.data, rate: audio.sampleRate, wav: audio.wav, last: i === chunks.length - 1 });
-  }
+  };
+  const jobs = chunks.map((c, i) => {
+    let first = true;
+    return tts
+      .stream(c, (p) => {
+        slots[i].pieces.push({ ...p, first });
+        first = false;
+        if (i === cur) flush();
+      })
+      .then(
+        () => {
+          slots[i].done = true;
+          if (i === cur) flush();
+        },
+        (e) => {
+          slots[i].done = true;
+          slots[i].failed = e;
+          if (i === cur) flush();
+        }
+      );
+  });
+  await Promise.all(jobs);
+  if (gen !== speakGen) return;
+  flush();
+  const failed = slots.find((s) => s.failed);
+  if (failed) {
+    if (!ttsWarned) {
+      ttsWarned = true;
+      log(`Natural voice failed (${failed.failed.message}). Using the system voice for now.`);
+    }
+    if (!sentAny) return listenerCmd({ type: 'speak', text });
+  } else ttsWarned = false;
+  listenerCmd({ type: 'pcm-end', gen });
 }
 
 function stopSpeaking() {
@@ -199,16 +233,18 @@ function stopSpeaking() {
   listenerCmd({ type: 'stop-speaking' });
 }
 
-function listen(waitSeconds) {
+/** Record one spoken command. already: the listener started recording by itself (barge-in). */
+function listen(waitSeconds, { chime = false, already = false } = {}) {
   return new Promise((resolve) => {
     if (!micReady) return resolve(null);
     if (listenResolve) listenResolve(null);
     listenResolve = resolve;
-    listenerCmd({ type: 'record', waitSeconds });
+    if (!already) listenerCmd({ type: 'record', waitSeconds, chime });
   });
 }
 
 function cancelListen() {
+  flow.listenSeq++;
   listenerCmd({ type: 'cancel-record' });
   if (listenResolve) {
     const r = listenResolve;
@@ -223,7 +259,10 @@ async function transcribe(wav) {
 }
 
 // ---------- Conversation flow ----------
-async function voiceTurn({ prompt = 'Listening…', followUp = false } = {}) {
+const MULTI_STEP = /\b(and|then|after that|afterwards|also|plus|aur|phir|uske baad|aur phir)\b|[.;]\s+\S/i;
+
+async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bargedIn = false } = {}) {
+  if (chime === undefined) chime = !followUp && !bargedIn; // hotkey / Talk button: same cue as a clap
   if (!getApiKey()) {
     toast('Add your Gemini API key first', 'error');
     showCenter('settings');
@@ -231,29 +270,75 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false } = {}) {
   }
   clearCollapse();
   flow.phase = 'listening';
-  stopSpeaking();
-  notch({ mode: 'listening', text: prompt });
-  const rec = await listen(followUp ? settings.get('wake.followUpSeconds') : 8);
-  if (flow.phase !== 'listening') return; // something else took over
+  if (!bargedIn) stopSpeaking();
+  notch({ mode: 'listening', text: bargedIn ? 'Go on…' : prompt });
+  const seq = ++flow.listenSeq;
+  const rec = await listen(followUp ? settings.get('wake.followUpSeconds') : 8, { chime, already: bargedIn });
+  if (seq !== flow.listenSeq || flow.phase !== 'listening') return; // something else took over
   if (!rec) {
     goIdle();
     return;
   }
+  const turn = ++flow.turn;
   flow.phase = 'thinking';
   notch({ mode: 'thinking', text: 'Understanding…' });
-  let text = '';
+  const wav64 = Buffer.from(rec.wav instanceof ArrayBuffer ? new Uint8Array(rec.wav) : rec.wav).toString('base64');
+
+  // The transcript runs alongside the main request: it shows what was heard, catches quick commands
+  // (stop, ghost) and keeps the history small, but the assistant itself hears the actual audio.
+  let heard = null;
+  const transcriptP = gemini
+    .transcribe(settings.get('transcribeModel') || settings.get('chatModel'), wav64)
+    .then((t) => (heard = String(t || '').trim()))
+    .catch((e) => {
+      log(`Transcription failed: ${e.message}`);
+      return (heard = '');
+    });
+
+  // Answers to "what should the ghost do?" go straight to the ghost.
+  if (flow.ghostAwaitingTask) {
+    const t = await transcriptP;
+    if (flow.turn !== turn) return;
+    if (!t) return toast("Didn't catch that", 'error');
+    return runCommand(t, 'voice');
+  }
+
+  let routed = false;
+  transcriptP.then((t) => {
+    if (flow.turn !== turn || !t) return;
+    log(`You: ${t}`);
+    const quickRoute = STOP_WORDS.test(t) || (settings.get('skills.ghost') !== false && parseGhostCommand(t));
+    if (quickRoute && flow.phase === 'thinking') {
+      routed = true;
+      assistant.cancel();
+      runCommand(t, 'voice', { logged: true });
+      return;
+    }
+    assistant.setHeard(assistant.currentTurn, t);
+    if (flow.phase === 'thinking') notch({ mode: 'thinking', text: `“${t}”` });
+  });
+
+  let res;
   try {
-    text = await transcribe(rec.wav);
+    res = await assistant.handle('', {
+      source: 'voice',
+      audio: wav64,
+      quickOk: () => heard !== null && heard !== '' && !MULTI_STEP.test(heard)
+    });
   } catch (e) {
-    log(`Transcription failed: ${e.message}`);
-    toast(e.message, 'error', '', 5000);
-    return;
+    if (routed || flow.turn !== turn) return;
+    // Couldn't use the audio directly (old model, odd clip): fall back to the transcript.
+    const t = await transcriptP;
+    if (flow.turn !== turn) return;
+    if (!t) {
+      log(`Error: ${e.message}`);
+      return toast(e.status ? e.message : "Didn't catch that", 'error', '', 5000);
+    }
+    return runCommand(t, 'voice', { logged: true });
   }
-  if (!text) {
-    toast("Didn't catch that", 'error');
-    return;
-  }
-  await runCommand(text, 'voice');
+  if (routed || res.cancelled || flow.turn !== turn) return;
+  if (heard === null) await Promise.race([transcriptP, new Promise((r) => setTimeout(r, 400))]);
+  await deliverReply(res, { heard: heard || '', source: 'voice', turn });
 }
 
 const STOP_WORDS = /^(stop|cancel|never ?mind|nothing|that'?s all|no thanks|bas|kuch nahi|rehne do)[.!]?$/i;
@@ -277,10 +362,11 @@ function launchGhost(task) {
   return { reply: 'On it.' };
 }
 
-async function runCommand(text, source) {
+async function runCommand(text, source, { logged = false } = {}) {
   const turn = ++flow.turn;
   clearCollapse();
-  log(`You: ${text}`);
+  if (source !== 'voice' && flow.phase === 'listening') cancelListen(); // typed while it was listening
+  if (!logged) log(`You: ${text}`);
   if (STOP_WORDS.test(text.trim())) {
     flow.ghostAwaitingTask = false;
     stopSpeaking();
@@ -307,13 +393,18 @@ async function runCommand(text, source) {
   notch({ mode: 'thinking', text: source === 'voice' ? `“${text}”` : 'Thinking…' });
   let res;
   try {
-    res = await assistant.handle(text, { source });
+    res = await assistant.handle(text, { source, quickOk: () => !MULTI_STEP.test(text) });
   } catch (e) {
     log(`Error: ${e.message}`);
     toast(e.message, 'error', '', 6000);
     return { error: e.message };
   }
-  if (res.cancelled) return { reply: '' };
+  if (res.cancelled || flow.turn !== turn) return { reply: '' };
+  return deliverReply(res, { heard: source === 'voice' ? text : '', source, turn });
+}
+
+/** Show and say the reply, then (for voice) keep listening for a follow-up. */
+async function deliverReply(res, { heard, source, turn }) {
   const reply = res.reply || '';
   if (reply) log(`Jarvis: ${reply}`);
 
@@ -324,18 +415,31 @@ async function runCommand(text, source) {
   }
 
   flow.phase = 'reply';
-  notch({ mode: 'reply', heard: source === 'voice' ? text : '', text: reply || 'Done.' });
-  await speak(reply);
-  if (flow.phase !== 'reply') return { reply };
+  notch({ mode: 'reply', heard, text: reply || 'Done.' });
+  await speak(reply, { interruptible: source === 'voice' });
+  if (flow.phase !== 'reply' || flow.turn !== turn) return { reply };
   if (source === 'voice' && !ghost.running) {
-    // Conversation mode: keep listening briefly for a follow-up.
+    // Conversation mode: keep listening for a follow-up, no need to clap again.
     setTimeout(() => {
       if (flow.phase === 'reply' && flow.turn === turn && !ghost.running) voiceTurn({ prompt: 'Anything else?', followUp: true });
-    }, 1400);
+    }, 250);
   } else {
     collapseLater(Math.min(14000, 5000 + reply.length * 40));
   }
   return { reply };
+}
+
+/** The user started talking while Jarvis was speaking: stop and listen. */
+function onBargeIn() {
+  if (ghost.running || !['reply', 'greet'].includes(flow.phase)) {
+    // Not a moment where interrupting makes sense: drop the recording.
+    listenerCmd({ type: 'cancel-record' });
+    return;
+  }
+  speakGen++; // stop forwarding audio for the reply that was cut off
+  flow.phase = 'listening';
+  if (speakResolve) speakResolve();
+  voiceTurn({ bargedIn: true, followUp: true });
 }
 
 let weatherCache = { at: 0, value: null };
@@ -386,11 +490,20 @@ async function onDoubleClap() {
   }
   stopSpeaking();
   clearCollapse();
-  flow.phase = 'greet';
   log('Woke on double clap');
   const now = new Date();
   const title = greetingFor(now, settings.get('userName') || settings.get('userTitle') || '');
+
+  if (!settings.get('wake.spokenGreeting')) {
+    // Listen straight away: a chime, the greeting in the notch, and you can talk immediately.
+    voiceTurn({ prompt: `${title} Go ahead…`, followUp: true, chime: true });
+    quickWeather(); // warm the cache for the next greeting / weather question
+    return;
+  }
+
+  flow.phase = 'greet';
   const w = await quickWeather();
+  if (flow.phase !== 'greet') return;
   const reminder = nextReminderLine();
   const cond = w ? String(w.condition).toLowerCase() : '';
   const line = [w ? `${cond.charAt(0).toUpperCase()}${cond.slice(1)} in ${w.place.split(',')[0]}.` : '', reminder || "What's up?"].filter(Boolean).join(' ');
@@ -402,7 +515,7 @@ async function onDoubleClap() {
     temp: w ? `${w.tempC}°` : '',
     line
   });
-  await speak(spoken);
+  await speak(spoken, { interruptible: true });
   if (flow.phase === 'greet') voiceTurn({ prompt: 'Listening…', followUp: true });
 }
 
@@ -674,6 +787,7 @@ function sendListenerConfig() {
       clap: !!settings.get('wake.clap'),
       sensitivity: settings.get('wake.clapSensitivity'),
       followUpSeconds: settings.get('wake.followUpSeconds'),
+      bargeIn: settings.get('wake.bargeIn') !== false,
       voice: settings.get('voice')
     }
   });
@@ -804,7 +918,7 @@ function centerState() {
     activity: data.get('activity') || [],
     voices,
     geminiVoices: GEMINI_VOICES,
-    defaultStyle: DEFAULT_STYLE,
+    defaultStyle: STYLE_HINT,
     ttsModel: tts.model || '',
     lessons: data.get('ghostLessons') || [],
     uptimeMs: Date.now() - startedAt,
@@ -832,6 +946,9 @@ function wireIpc() {
         break;
       case 'double-clap':
         onDoubleClap();
+        break;
+      case 'barge-in':
+        onBargeIn();
         break;
       case 'level':
         send(centerWin, 'center:level', ev.rms);
@@ -1082,6 +1199,11 @@ app.whenReady().then(async () => {
   createNotch();
   // Build the ghost overlay now (hidden) so spawning the ghost is instant.
   setTimeout(() => ensureOverlay(), 1500);
+  // Warm the slow first-time lookups so the first command is as quick as the rest.
+  setTimeout(() => {
+    platform.listApps().catch(() => {});
+    if (getApiKey()) tts.resolveModel().catch(() => {});
+  }, 2500);
   rebuildTray = createTray();
   applySettings();
   scheduler.start();
