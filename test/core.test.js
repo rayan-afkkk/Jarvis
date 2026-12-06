@@ -378,9 +378,9 @@ test('v2 settings move to instant listening and lose the old spoken delivery pro
   assert.strictEqual(migrateSettings(s), true);
   assert.strictEqual(s.get('voice.style'), '');
   assert.strictEqual(s.get('wake.followUpSeconds'), 8);
-  assert.strictEqual(s.get('wake.spokenGreeting'), false);
+  assert.strictEqual(s.get('wake.spokenGreeting'), true);
   assert.strictEqual(s.get('wake.bargeIn'), true);
-  assert.strictEqual(s.get('settingsVersion'), 3);
+  assert.strictEqual(s.get('settingsVersion'), 4);
 });
 
 test('the voice never gets the delivery note in the text it reads out', async () => {
