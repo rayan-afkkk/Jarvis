@@ -16,7 +16,7 @@
 
   let S = null; // full state from main
   const ACCENTS = ['#FF8A3D', '#A78BFA', '#B8F15A', '#5BD6F0', '#F2F2F2'];
-  const SKILL_LABELS = { apps: 'Apps & files', web: 'Web & YouTube', media: 'Music & volume', system: 'System', weather: 'Weather', timers: 'Timers & reminders', memory: 'Memory', routines: 'Routines', ghost: 'Ghost cursor' };
+  const SKILL_LABELS = { apps: 'Apps & files', web: 'Web & YouTube', media: 'Music & volume', system: 'System', weather: 'Weather', timers: 'Timers & reminders', memory: 'Memory', routines: 'Routines', ghost: 'Ghost cursor', notifications: 'Notifications' };
   const STEP_TYPES = {
     open_app: { label: 'Open app', key: 'name', ph: 'Spotify' },
     open_url: { label: 'Open website', key: 'url', ph: 'github.com' },
@@ -68,13 +68,31 @@
     document.querySelectorAll('.switch[data-setting]').forEach((sw) => sw.setAttribute('aria-checked', String(!!get(sw.dataset.setting))));
     $('sens').value = Math.round(get('wake.clapSensitivity') * 100);
     $('sensVal').textContent = `${$('sens').value}%`;
+    $('wsens').value = Math.round((get('wake.wordSensitivity') ?? 0.5) * 100);
+    $('wsensVal').textContent = `${$('wsens').value}%`;
+    if (S.wakeStatus && S.wakeStatus !== 'ready' && S.wakeStatus !== 'loading') $('wordStatus').textContent = `Not available: ${S.wakeStatus.replace(/^unavailable: /, '')}`;
+
+    // Notifications
+    const ns = S.notificationStatus || 'off';
+    $('notifStatus').textContent = !get('notifications.mirror')
+      ? 'Off. Turn on to see WhatsApp, Mail, Teams… in the notch'
+      : ns === 'watching'
+        ? 'Watching. Say “reply” on one to answer by voice'
+        : ns.startsWith('unavailable')
+          ? `Not available: ${ns.replace(/^unavailable: /, '')}`
+          : 'Starting…';
+    $('notifList').replaceChildren(
+      ...(S.notifications || []).slice(0, 5).map((n) =>
+        el('li', {}, el('span', { text: `${n.app} · ${n.title}${n.body ? `: ${n.body}` : ''}` }), el('span', { class: 'muted small', text: new Date(n.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }))
+      )
+    );
 
     // Activity
     const act = $('activity');
     act.replaceChildren(
       ...(S.activity.length
         ? S.activity.slice(-40).reverse().map((a) => el('li', {}, el('time', { text: new Date(a.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }), el('span', { text: a.text })))
-        : [el('li', { class: 'empty', text: 'Nothing yet. Clap twice to start.' })])
+        : [el('li', { class: 'empty', text: 'Nothing yet. Say “Hey Jarvis” to start.' })])
     );
 
     // Reminders
@@ -121,10 +139,12 @@
   );
   $('sens').addEventListener('input', () => ($('sensVal').textContent = `${$('sens').value}%`));
   $('sens').addEventListener('change', () => save({ wake: { clapSensitivity: Number($('sens').value) / 100 } }));
+  $('wsens').addEventListener('input', () => ($('wsensVal').textContent = `${$('wsens').value}%`));
+  $('wsens').addEventListener('change', () => save({ wake: { wordSensitivity: Number($('wsens').value) / 100 } }));
 
   api.on('center:level', (rms) => ($('meter').style.width = `${Math.min(100, Math.round(Math.sqrt(rms) * 220))}%`));
   api.on('center:clap', (kind) => {
-    $('clapSeen').textContent = kind === 'double' ? 'Double clap!' : 'Clap';
+    $('clapSeen').textContent = kind === 'double' ? 'Double clap!' : kind === 'word' ? '“Hey Jarvis” heard' : 'Clap';
     clearTimeout(window.__clapT);
     window.__clapT = setTimeout(() => ($('clapSeen').textContent = ''), 1500);
   });

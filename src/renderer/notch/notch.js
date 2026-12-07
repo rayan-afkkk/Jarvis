@@ -10,12 +10,14 @@
   const COMPACT = {
     idle: [150, 30],
     'idle-hover': [162, 34],
+    'idle-live': [196, 30],
+    'idle-live-hover': [206, 34],
     listening: [248, 36],
     thinking: [248, 36],
     ghost: [340, 38],
     toast: [280, 36]
   };
-  const CARD_W = { greet: 420, reply: 420, confirm: 400, reminder: 380, menu: 440 };
+  const CARD_W = { greet: 420, reply: 420, confirm: 420, reminder: 380, menu: 440, notify: 400, notifylist: 420 };
   const CARD_R = 26;
 
   let mode = 'idle';
@@ -85,13 +87,62 @@
       const h = Math.min(330, Math.ceil(el.offsetHeight));
       applySize(w, h, CARD_R, true);
     } else {
-      const key = newMode === 'idle' && hovering ? 'idle-hover' : newMode;
+      const liveOn = newMode === 'idle' && (live.timer || live.dnd);
+      const key = newMode === 'idle' ? `idle${liveOn ? '-live' : ''}${hovering ? '-hover' : ''}` : newMode;
       const [w, h] = COMPACT[key] || COMPACT.idle;
       applySize(w, h, style === 'notch' ? Math.round(h * 0.42) : h / 2, false);
     }
     if (newMode === 'listening') startIdleWave();
     else stopIdleWave();
     if (newMode === 'menu') setTimeout(() => $('askInput').focus(), 250);
+  }
+
+  // ---------- Live extras in the idle pill ----------
+  const live = { timer: null, unread: 0, dnd: false };
+  function fmtLeft(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+  }
+  function renderLive() {
+    const t = live.timer && live.timer.at > Date.now() ? live.timer : null;
+    $('liveTimer').hidden = !t;
+    if (t) $('liveTimerText').textContent = fmtLeft(t.at - Date.now());
+    $('dndIcon').hidden = !live.dnd || !!t;
+    $('unreadDot').hidden = !live.unread;
+  }
+  setInterval(() => {
+    if (live.timer) {
+      const was = !$('liveTimer').hidden;
+      renderLive();
+      if (was && $('liveTimer').hidden && mode === 'idle') show('idle');
+    }
+  }, 1000);
+  api.on('notch:live', (l) => {
+    const before = !!(live.timer || live.dnd);
+    Object.assign(live, l || {});
+    renderLive();
+    if (mode === 'idle' && before !== !!(live.timer || live.dnd)) show('idle');
+  });
+
+  // ---------- Notification helpers ----------
+  const TILE_COLORS = ['#25D366', '#5865F2', '#E4405F', '#0A84FF', '#FF9F0A', '#BF5AF2', '#30B0C7', '#FF453A', '#64D2FF', '#FFD60A'];
+  function tile(el, app, icon) {
+    el.textContent = '';
+    el.style.backgroundImage = '';
+    if (icon && /^data:image\//.test(icon)) {
+      el.style.backgroundImage = `url("${icon}")`;
+      el.style.backgroundColor = 'transparent';
+      return;
+    }
+    let h = 0;
+    for (const ch of String(app || '?')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    el.style.backgroundColor = /whatsapp/i.test(app) ? '#25D366' : /teams/i.test(app) ? '#5B5FC7' : /outlook|mail/i.test(app) ? '#0A84FF' : /slack/i.test(app) ? '#4A154B' : /discord/i.test(app) ? '#5865F2' : TILE_COLORS[h % TILE_COLORS.length];
+    el.textContent = String(app || '?').trim().charAt(0).toUpperCase();
+  }
+  function ago(at) {
+    const m = Math.round((Date.now() - (at || Date.now())) / 60000);
+    return m < 1 ? 'now' : m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
   }
 
   // ---------- States from main ----------
@@ -141,8 +192,58 @@
         break;
       case 'confirm':
         $('confirmText').textContent = s.question || 'Continue?';
+        $('confirmNote').textContent = s.note || 'Or just say yes or no';
         show('confirm');
         break;
+      case 'notify': {
+        tile($('nIcon'), s.app, s.icon);
+        $('nApp').textContent = s.app || 'Notification';
+        $('nTime').textContent = ago(s.at);
+        $('nTitle').textContent = s.title || s.app || '';
+        $('nBody').textContent = s.body || '';
+        $('nBody').hidden = !s.body;
+        $('nMore').hidden = !s.more;
+        $('nMore').textContent = `+${s.more}`;
+        const bar = $('nTtl');
+        bar.classList.remove('run');
+        void bar.offsetWidth; // restart the countdown line
+        bar.classList.add('run');
+        show('notify');
+        break;
+      }
+      case 'notifylist': {
+        const list = $('nList');
+        list.textContent = '';
+        for (const n of s.items || []) {
+          const row = document.createElement('div');
+          row.className = 'nrow';
+          const t = document.createElement('span');
+          t.className = 'app-tile sm';
+          tile(t, n.app, n.icon);
+          const col = document.createElement('div');
+          col.className = 'col';
+          const head = document.createElement('span');
+          head.className = 'meta';
+          head.textContent = `${n.app} · ${ago(n.at)}`;
+          const title = document.createElement('span');
+          title.className = 't ellipsis';
+          title.textContent = n.title || n.app;
+          const body = document.createElement('span');
+          body.className = 'b ellipsis';
+          body.textContent = n.body || '';
+          col.append(head, title, body);
+          row.append(t, col);
+          list.appendChild(row);
+        }
+        if (!list.children.length) {
+          const e = document.createElement('div');
+          e.className = 'nempty';
+          e.textContent = 'Nothing yet.';
+          list.appendChild(e);
+        }
+        show('notifylist');
+        break;
+      }
       case 'reminder':
         $('remKind').textContent = s.kind === 'timer' ? 'Timer done' : 'Reminder';
         $('remText').textContent = s.text || '';
@@ -186,6 +287,7 @@
       hovering = inside;
       notch.classList.toggle('hover', inside);
       if (mode === 'idle') show('idle');
+      if (mode === 'notify' || mode === 'notifylist') api.send('notch:action', { type: 'hover', on: inside });
     }
   });
   document.addEventListener('mouseleave', () => {
@@ -194,6 +296,7 @@
       hovering = false;
       notch.classList.remove('hover');
       if (mode === 'idle') show('idle');
+      if (mode === 'notify' || mode === 'notifylist') api.send('notch:action', { type: 'hover', on: false });
     }
   });
 

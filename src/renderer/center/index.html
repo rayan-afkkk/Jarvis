@@ -48,7 +48,11 @@
         <section class="card">
           <span class="lbl">Wake triggers</span>
           <div class="toggle-row">
-            <div class="col grow"><span class="t">Double clap</span><span class="muted small">Two claps within ¾ of a second</span></div>
+            <div class="col grow"><span class="t">“Hey Jarvis”</span><span class="muted small" id="wordStatus">Heard on this computer · add a command in the same breath</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Hey Jarvis" data-setting="wake.word"></button>
+          </div>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Double clap</span><span class="muted small">Two sharp claps; typing is ignored</span></div>
             <button class="switch" role="switch" aria-checked="false" aria-label="Double clap" data-setting="wake.clap"></button>
           </div>
           <div class="toggle-row">
@@ -64,6 +68,10 @@
             <button class="switch" role="switch" aria-checked="false" aria-label="Say the greeting out loud" data-setting="wake.spokenGreeting"></button>
           </div>
           <div class="col">
+            <div class="row small muted"><label for="wsens" class="grow">“Hey Jarvis” sensitivity</label><span id="wsensVal"></span></div>
+            <input id="wsens" type="range" min="0" max="100" step="1">
+          </div>
+          <div class="col">
             <div class="row small muted"><label for="sens" class="grow">Clap sensitivity</label><span id="sensVal"></span></div>
             <input id="sens" type="range" min="0" max="100" step="1">
           </div>
@@ -71,6 +79,23 @@
             <div class="row small muted"><span class="grow">Microphone</span><span id="clapSeen"></span></div>
             <div class="meter"><span id="meter"></span></div>
           </div>
+        </section>
+
+        <section class="card">
+          <span class="lbl">Notifications</span>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Show them in the notch</span><span class="muted small" id="notifStatus">WhatsApp, Mail, Teams… pop up at the top. Say “reply” to answer</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Show notifications in the notch" data-setting="notifications.mirror"></button>
+          </div>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Read them out loud</span><span class="muted small">Jarvis says who it's from and what they said</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Read notifications out loud" data-setting="notifications.speak"></button>
+          </div>
+          <div class="toggle-row">
+            <div class="col grow"><span class="t">Do not disturb</span><span class="muted small">Collect them quietly. Ask “what did I miss?”</span></div>
+            <button class="switch" role="switch" aria-checked="false" aria-label="Do not disturb" data-setting="notifications.dnd"></button>
+          </div>
+          <ul id="notifList" class="list"></ul>
         </section>
 
         <section class="card">

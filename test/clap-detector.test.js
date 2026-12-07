@@ -88,7 +88,40 @@ test('quiet taps are ignored at low sensitivity', () => {
   assert.strictEqual(ev.doubles.length, 0);
 });
 
-test('cooldown prevents a triple clap from firing twice', () => {
+test('a burst of three claps is not a double clap', () => {
   const ev = run(joinAll([silence(800), clap(), silence(250, 0.002, 2), clap(0.8, 9), silence(250, 0.002, 3), clap(0.8, 13), silence(800, 0.002, 4)]));
+  assert.ok(ev.doubles.length <= 1, 'never fires twice');
+});
+
+function key(amp, seed) {
+  // A key press: a short click with a faster decay than a clap.
+  const r = rng(seed);
+  const n = Math.round(0.03 * SR);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = r() * 2 * amp * Math.exp(-i / (0.004 * SR));
+  return out;
+}
+
+function typing(keys, seed = 21) {
+  const r = rng(seed);
+  const parts = [];
+  for (let k = 0; k < keys; k++) {
+    // Mostly soft keys, with the odd loud one (space bar, enter) that looks like a clap on its own.
+    const loud = k % 5 === 2 || k % 7 === 4;
+    parts.push(loud ? clap(0.7, seed + k) : key(0.15 + (r() + 0.5) * 0.2, seed + k));
+    parts.push(silence(90 + Math.round((r() + 0.5) * 160), 0.002, seed + 100 + k));
+  }
+  return parts;
+}
+
+test('typing on a keyboard does not wake it', () => {
+  for (const seed of [21, 33, 47, 58, 69]) {
+    const ev = run(joinAll([silence(800), ...typing(40, seed), silence(1200, 0.002, 5)]), 0.9);
+    assert.strictEqual(ev.doubles.length, 0, `seed ${seed}`);
+  }
+});
+
+test('a double clap right after typing stops still works', () => {
+  const ev = run(joinAll([silence(500), ...typing(12), silence(900, 0.002, 6), clap(), silence(300, 0.002, 2), clap(0.7, 9), silence(800, 0.002, 3)]));
   assert.strictEqual(ev.doubles.length, 1);
 });

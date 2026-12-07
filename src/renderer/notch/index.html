@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
 <title>Jarvis notch</title>
 <link rel="stylesheet" href="../shared/base.css">
 <link rel="stylesheet" href="notch.css">
@@ -11,7 +11,9 @@
 <div id="notch" class="notch" data-mode="idle">
 
   <div class="layer compact" data-layer="idle">
-    <span class="orb sm"><i></i></span>
+    <span class="orb sm"><i></i><b id="unreadDot" class="unread" hidden></b></span>
+    <span id="liveTimer" class="live-timer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"></circle><path d="M12 9v4l2.5 2M9 2h6"></path></svg><span id="liveTimerText">0:00</span></span>
+    <span id="dndIcon" class="dnd" hidden title="Do not disturb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"></path></svg></span>
     <span id="clock" class="clock">--:--</span>
   </div>
 
@@ -74,8 +76,32 @@
     <div class="row actions">
       <button class="btn primary" data-action="confirm-yes">Yes</button>
       <button class="btn" data-action="confirm-no">No</button>
-      <span class="meta push">or just say it</span>
+      <span class="voice-hint push"><span class="mini-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="confirmNote">Or just say yes or no</span></span>
     </div>
+  </div>
+
+  <div class="layer card" data-layer="notify">
+    <div class="row head">
+      <span id="nIcon" class="app-tile"></span>
+      <div class="col grow min0">
+        <div class="row nhead"><span id="nApp" class="app-name">WhatsApp</span><span class="meta">·</span><span id="nTime" class="meta">now</span></div>
+        <span id="nTitle" class="ntitle ellipsis"></span>
+      </div>
+      <button id="nMore" class="more-pill" data-action="notify-more" hidden>+2</button>
+    </div>
+    <p id="nBody" class="body clamp3"></p>
+    <div class="row actions">
+      <button class="btn primary" data-action="notify-reply"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>Reply</button>
+      <button class="btn" data-action="notify-read"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path></svg>Read</button>
+      <button class="btn" data-action="notify-open">Open</button>
+      <button class="icon-btn push" data-action="dismiss" aria-label="Dismiss"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
+    </div>
+    <span class="ttl" aria-hidden="true"><span id="nTtl"></span></span>
+  </div>
+
+  <div class="layer card" data-layer="notifylist">
+    <div class="row head"><span class="title sm grow">Notifications</span><button class="icon-btn" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button></div>
+    <div id="nList" class="nlist"></div>
   </div>
 
   <div class="layer card" data-layer="reminder">

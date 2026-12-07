@@ -2,12 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'">
 <title>Jarvis listener</title>
 </head>
 <body>
 <script src="../shared/clap-detector.js"></script>
 <script src="../shared/wav.js"></script>
+<script src="../shared/wake-word.js"></script>
 <script src="listener.js"></script>
+<script type="module" src="ort-loader.mjs"></script>
 </body>
 </html>

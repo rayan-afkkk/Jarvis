@@ -1,7 +1,7 @@
 'use strict';
 
-const NO = /\b(no|nope|nah|don'?t|do not|stop|cancel|abort|wait|nahi|nahin|nai|mat|ruk|ruko|rehne do)\b/i;
-const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|confirm|confirmed|proceed|go|haan|han|ha|ji|jee|theek|thik|kar do|kardo|chalo|bilkul|zaroor)\b/i;
+const NO = /\b(no|nope|nah|na|don'?t|do not|never ?mind|stop|cancel|abort|wait|hold on|not now|nahi|nahin|nai|nhi|mat|ruk|ruko|rehne do|band karo)\b/i;
+const YES = /\b(yes|yeah|yea|yep|yup|ya|sure|ok|okay|alright|all right|of course|please do|go ahead|go for it|do it|send it|send|confirm|confirmed|proceed|continue|correct|right|go|haan|han|ha|haa|ji|jee|theek|thik|kar do|kardo|kar de|karde|bhej do|bhejo|bhej de|chalo|bilkul|zaroor|zarur)\b/i;
 
 /** Returns true for yes, false for no, null when unclear. "No" wins when both appear ("no, don't send"). */
 function classifyYesNo(text) {

@@ -2,7 +2,7 @@
   "name": "jarvis",
   "productName": "Jarvis",
   "version": "0.1.0",
-  "description": "Always-on desktop assistant: double clap to wake, a notch at the top of the screen, and a ghost cursor that does tasks for you. Powered by the Gemini API.",
+  "description": "Always-on desktop assistant: say \"Hey Jarvis\" (or double clap) to wake, a notch at the top of the screen, and a ghost cursor that does tasks for you. Powered by the Gemini API.",
   "main": "src/main/main.js",
   "author": "rayan-afkkk",
   "license": "MIT",
@@ -16,11 +16,13 @@
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",
     "dist:mac": "electron-builder --mac --publish never",
-    "dist:linux": "electron-builder --linux --publish never"
+    "dist:linux": "electron-builder --linux --publish never",
+    "postinstall": "node scripts/vendor-ort.js"
   },
   "devDependencies": {
     "electron": "45.6.1",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "onnxruntime-web": "1.29.0"
   },
   "build": {
     "appId": "com.rayanafkkk.jarvis",

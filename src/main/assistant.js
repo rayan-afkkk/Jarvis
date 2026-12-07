@@ -71,6 +71,8 @@ function quickReply(name, args = {}, result = {}) {
       return 'On it.';
     case 'teach_ghost':
       return "Got it. The ghost will remember that.";
+    case 'do_not_disturb':
+      return result.doNotDisturb ? 'Do not disturb is on.' : 'Do not disturb is off.';
     case 'run_routine':
       return result.sayToUser || (result.ran ? `${result.ran} is on.` : null);
     default:
@@ -170,7 +172,7 @@ class Assistant {
    * directly. Returns { reply, actions, userTurn }.
    * quickOk() says whether a simple action may be confirmed locally, skipping the second round trip.
    */
-  async handle(text, { source = 'voice', audio = null, quickOk = () => false } = {}) {
+  async handle(text, { source = 'voice', audio = null, quickOk = () => false, context = '' } = {}) {
     if (Date.now() - this.lastAt > HISTORY_IDLE_RESET_MS) this.reset();
     this.lastAt = Date.now();
     this.cancel();
@@ -178,9 +180,10 @@ class Assistant {
     this.controller = controller;
 
     const tools = this.tools.enabledDeclarations();
+    const ctxNote = context ? `(${context})\n` : '';
     const userTurn = audio
-      ? { role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: audio } }, { text: AUDIO_NOTE }] }
-      : { role: 'user', parts: [{ text: source === 'typed' ? text : `(spoken) ${text}` }] };
+      ? { role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: audio } }, { text: ctxNote + AUDIO_NOTE }] }
+      : { role: 'user', parts: [{ text: ctxNote + (source === 'typed' ? text : `(spoken) ${text}`) }] };
     this.history.push(userTurn);
     this.currentTurn = userTurn;
     const actions = [];
@@ -237,7 +240,9 @@ class Assistant {
   /** Swap a voice clip in the history for its transcript once we have it (keeps later requests small). */
   setHeard(turn, transcript) {
     if (!turn || !transcript) return;
-    turn.parts = [{ text: `(spoken) ${transcript}` }];
+    const ctx = turn.parts.find((p) => typeof p.text === 'string' && /^\(/.test(p.text) && p.text.includes('\n'));
+    const note = ctx ? ctx.text.slice(0, ctx.text.indexOf('\n') + 1) : '';
+    turn.parts = [{ text: `${note}(spoken) ${transcript}` }];
   }
 }
 

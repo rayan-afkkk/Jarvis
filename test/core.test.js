@@ -23,7 +23,8 @@ function tmpStore(defaults) {
 
 test('store merges defaults, persists and reloads', () => {
   const s = tmpStore(DEFAULT_SETTINGS);
-  assert.strictEqual(s.get('wake.clap'), true);
+  assert.strictEqual(s.get('wake.word'), true);
+  assert.strictEqual(s.get('wake.clap'), false);
   s.set('wake.clapSensitivity', 0.9);
   s.patch({ voice: { rate: 1.2 } });
   const again = new JsonStore(s.file, DEFAULT_SETTINGS);
@@ -380,7 +381,9 @@ test('v2 settings move to instant listening and lose the old spoken delivery pro
   assert.strictEqual(s.get('wake.followUpSeconds'), 8);
   assert.strictEqual(s.get('wake.spokenGreeting'), true);
   assert.strictEqual(s.get('wake.bargeIn'), true);
-  assert.strictEqual(s.get('settingsVersion'), 4);
+  assert.strictEqual(s.get('settingsVersion'), 5);
+  assert.strictEqual(s.get('wake.word'), true);
+  assert.strictEqual(s.get('wake.clap'), false);
 });
 
 test('the voice never gets the delivery note in the text it reads out', async () => {
@@ -483,4 +486,23 @@ test('teach_ghost stores tips, deduplicated and capped', async () => {
   const list = data.get('ghostLessons');
   assert.strictEqual(list.length, 40);
   assert.ok(list.some((l) => l.source === 'user'), 'taught tips survive trimming');
+});
+
+test('notification tools filter by app and sender, and toggle do-not-disturb', async () => {
+  const now = Date.now();
+  let changed = 0;
+  const { tools, settings } = makeTools({
+    recentNotifications: () => [
+      { app: 'WhatsApp', title: 'James Walker', body: 'On my way', at: now - 120000 },
+      { app: 'Teams', title: 'Emily Clarke', body: 'Slides are up', at: now }
+    ],
+    onSettingsChanged: () => changed++
+  });
+  const r = await tools.run('recent_notifications', { from: 'james' });
+  assert.strictEqual(r.count, 1);
+  assert.deepStrictEqual(r.notifications[0], { app: 'WhatsApp', from: 'James Walker', text: 'On my way', minutesAgo: 2 });
+  assert.strictEqual((await tools.run('recent_notifications', { app: 'teams' })).notifications[0].from, 'Emily Clarke');
+  await tools.run('do_not_disturb', { on: true });
+  assert.strictEqual(settings.get('notifications.dnd'), true);
+  assert.strictEqual(changed, 1);
 });

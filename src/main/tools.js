@@ -45,6 +45,16 @@ const DECLARATIONS = {
     { name: 'remember', description: 'Save a lasting fact or preference about the user so you know it next time.', parameters: obj({ fact: S('The fact, written as a short sentence') }, ['fact']) },
     { name: 'forget', description: 'Delete saved memories that match.', parameters: obj({ query: S('Words that identify the memory') }, ['query']) }
   ],
+  notifications: [
+    {
+      name: 'recent_notifications',
+      description:
+        'The notifications that recently arrived on this computer (WhatsApp, Mail, Teams, Slack, sites in the browser...). ' +
+        'Use it when the user asks what they missed, to read their notifications, or what someone said.',
+      parameters: obj({ app: S('Only from this app, e.g. "WhatsApp"'), from: S('Only from this person or sender'), limit: N('How many, newest first (default 8)') })
+    },
+    { name: 'do_not_disturb', description: 'Turn do-not-disturb on or off: while on, notifications are collected quietly instead of popping up in the notch.', parameters: obj({ on: { type: 'boolean', description: 'true to turn it on' } }, ['on']) }
+  ],
   routines: [
     { name: 'run_routine', description: 'Run one of the user\'s saved routines by name.', parameters: obj({ name: S('Routine name') }, ['name']) }
   ],
@@ -289,6 +299,22 @@ function createTools(ctx) {
     },
     async start_ghost_task({ task }) {
       return ctx.startGhost(task);
+    },
+    recent_notifications({ app, from, limit = 8 } = {}) {
+      const all = ctx.recentNotifications ? ctx.recentNotifications() : [];
+      const has = (v, q) => String(v || '').toLowerCase().includes(String(q).toLowerCase());
+      const list = all.filter((n) => (!app || has(n.app, app)) && (!from || has(n.title, from) || has(n.body, from))).slice(0, Math.max(1, Math.min(20, Number(limit) || 8)));
+      const now = Date.now();
+      return {
+        count: list.length,
+        notifications: list.map((n) => ({ app: n.app, from: n.title, text: n.body, minutesAgo: Math.max(0, Math.round((now - n.at) / 60000)) })),
+        note: all.length ? undefined : ctx.notificationStatus ? ctx.notificationStatus() : 'No notifications seen yet.'
+      };
+    },
+    do_not_disturb({ on }) {
+      settings.set('notifications.dnd', !!on);
+      if (ctx.onSettingsChanged) ctx.onSettingsChanged();
+      return { doNotDisturb: !!on };
     },
     async teach_ghost({ tip }) {
       return { learned: addLesson(data, tip, 'user') };

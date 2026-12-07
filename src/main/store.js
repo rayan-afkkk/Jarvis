@@ -64,7 +64,7 @@ class JsonStore {
 const DEFAULT_SETTINGS = {
   apiKeyEnc: '',
   apiKeyPlain: '',
-  settingsVersion: 4,
+  settingsVersion: 5,
   chatModel: 'gemini-flash-latest',
   ghostModel: 'gemini-flash-latest', // fast mode
   ghostSmartModel: 'gemini-pro-latest', // used when ghostSmart is on
@@ -79,7 +79,9 @@ const DEFAULT_SETTINGS = {
   startAtLogin: true,
   firstRunDone: false,
   wake: {
-    clap: true,
+    word: true, // say "Hey Jarvis" (detected on-device)
+    wordSensitivity: 0.5,
+    clap: false, // double clap; off by default since keyboards can sound like claps
     clapSensitivity: 0.6,
     hotkeyEnabled: true,
     hotkey: 'CommandOrControl+Shift+Space',
@@ -98,6 +100,12 @@ const DEFAULT_SETTINGS = {
     pitch: 1.0
   },
   notchStyle: 'auto', // 'island' (floating pill), 'notch' (attached to the top edge), 'auto'
+  notifications: {
+    mirror: true, // show the computer's notifications (WhatsApp, Mail, Teams…) in the notch
+    speak: false, // also read them out loud
+    dnd: false, // do not disturb: collect them quietly
+    mutedApps: []
+  },
   safety: {
     confirmRisky: true,
     ghostMaxSteps: 30
@@ -111,7 +119,8 @@ const DEFAULT_SETTINGS = {
     timers: true,
     memory: true,
     routines: true,
-    ghost: true
+    ghost: true,
+    notifications: true
   },
   routines: [
     {
@@ -150,8 +159,8 @@ const OLD_DEFAULT_STYLE = 'Calm, low and confident, like a sharp modern assistan
 function migrateSettings(store) {
   // Read the raw file: defaults are already merged into store.data.
   const raw = store._read();
-  const v = raw.settingsVersion || (Object.keys(raw).length ? 1 : 4);
-  if (v >= 4) return false;
+  const v = raw.settingsVersion || (Object.keys(raw).length ? 1 : 5);
+  if (v >= 5) return false;
   if (v < 2) {
     // v2: plainer persona (no "sir" by default) and a fast ghost by default.
     if (store.get('userTitle') === 'sir') store.data.userTitle = '';
@@ -164,8 +173,11 @@ function migrateSettings(store) {
     if (store.get('voice.style') === OLD_DEFAULT_STYLE) store.data.voice.style = '';
   }
   // v4: the spoken greeting is back on (v3 switched it off by default); the mic now opens as it ends.
-  store.data.wake.spokenGreeting = true;
-  store.data.settingsVersion = 4;
+  if (v < 4) store.data.wake.spokenGreeting = true;
+  // v5: "Hey Jarvis" becomes the way to wake it; clapping is opt-in (typing could set it off).
+  store.data.wake.word = true;
+  store.data.wake.clap = false;
+  store.data.settingsVersion = 5;
   store.save();
   return true;
 }

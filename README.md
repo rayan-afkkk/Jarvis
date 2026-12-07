@@ -1,6 +1,6 @@
 # Jarvis
 
-An always-on desktop assistant for your laptop. **Clap twice** and Jarvis greets you from a small notch at the top of your screen. Talk to it, and when there's real work to do, say **"spawn ghost cursor and…"**: a glowing ghost cursor takes over the mouse and keyboard and does the task for you.
+An always-on desktop assistant for your laptop. Say **"Hey Jarvis"** and it greets you from a small notch at the top of your screen. Talk to it, and when there's real work to do, say **"spawn ghost cursor and…"**: a glowing ghost cursor takes over the mouse and keyboard and does the task for you.
 
 Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 
@@ -8,8 +8,9 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 
 | | |
 |---|---|
-| **Double-clap wake** | Listens for two claps (on-device, nothing is sent anywhere). Jarvis greets you with the weather and your next reminder, then listens. |
-| **The notch** | A small floating island at the top of the screen (on a Mac it hangs from the edge like a real notch). It stretches for quick status and springs open into a card when you tap it, clap, or Jarvis needs you. You can type commands into it too. |
+| **"Hey Jarvis"** | The wake word is detected on your laptop (nothing is sent anywhere until it hears it). Say it alone and Jarvis greets you and listens, or say it with the command in one breath: "Hey Jarvis, open Spotify". Double clap is still there as an option (typing on the keyboard is ignored). |
+| **Notifications in the notch** | WhatsApp, Mail, Teams, Slack and browser notifications drop into the notch with the app icon and a countdown. **Reply** by voice, have Jarvis **read** them out, or ask "what did I miss?". Do-not-disturb collects them quietly. |
+| **The notch** | A small floating island at the top of the screen (on a Mac it hangs from the edge like a real notch). It stretches for quick status and springs open into a card when you tap it, wake it, or Jarvis needs you. While idle it shows a running timer and a dot for unread notifications. You can type commands into it too. |
 | **Ghost cursor** | Looks at your screen, plans, and clicks/types/scrolls to finish multi-step tasks in any app or site. It glides to each target and can chain several actions per step. On Windows it also reads the app's buttons and fields (UI Automation) so it clicks exactly. Press **Esc**, hit stop, or grab your mouse to take over. It always asks before sending, buying, deleting or posting. |
 | **Ghost training** | After each run the ghost writes itself a short tip (e.g. "In Spotify, ctrl+L focuses search") and uses it next time. You can teach it too: say "teach the ghost that my WhatsApp is the desktop app", or add tips under **Memory → Ghost training**. |
 | **Voice + chat** | Speak or type. Understands English, Urdu and Hindi mixed together. Replies out loud in a natural Gemini voice (30 voices to choose from, or the offline system voice). Short, plain answers, no movie-butler lines. After answering, it keeps listening for a few seconds for follow-ups. |
@@ -28,7 +29,7 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 2. Get a Gemini API key at [aistudio.google.com](https://aistudio.google.com) → **Get API key**.
 3. Open Jarvis. The Command Center opens on **Settings**: paste the key and press **Save**. Jarvis checks it and loads your available models.
 4. Set your **home city** (for weather) and what Jarvis should **call you**.
-5. Clap twice. 👏👏
+5. Say **"Hey Jarvis"**.
 
 > **Unsigned builds.** The installers aren't code-signed (that costs money), so:
 > - **Windows** SmartScreen may say "Windows protected your PC" → *More info* → *Run anyway*.
@@ -36,7 +37,8 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 
 ### Permissions
 
-- **Microphone**: needed for claps and voice. Approve it when asked.
+- **Microphone**: needed for the wake word and voice. Approve it when asked.
+- **Notifications**: on Windows and Linux Jarvis reads them with no setup. On macOS give Jarvis **Full Disk Access** (*System Settings → Privacy & Security*) so it can read Notification Center.
 - **macOS only**: for the ghost cursor, allow Jarvis in *System Settings → Privacy & Security* → **Accessibility** (mouse/keyboard) and **Screen Recording** (so it can see the screen). Jarvis opens these prompts the first time you spawn the ghost.
 - **Linux**: the ghost cursor uses `xdotool` (X11); volume uses `pactl`; media keys use `playerctl`. Install them with your package manager.
 
@@ -44,8 +46,9 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 
 | Do this | What happens |
 |---|---|
-| 👏👏 Clap twice | Greeting, then Jarvis listens |
-| `Ctrl + Shift + Space` (`⌘ + Shift + Space` on Mac) | Talk without clapping (change it in Settings) |
+| "Hey Jarvis" | Greeting, then Jarvis listens |
+| "Hey Jarvis, what's the weather?" | Skips the greeting and answers |
+| `Ctrl + Shift + Space` (`⌘ + Shift + Space` on Mac) | Talk without the wake word (change it in Settings) |
 | Click the notch | Opens a quick box to type a command, Talk, or open the Command Center |
 | "Open Spotify and play some lofi" | Opens apps and plays music |
 | "Remind me in 20 minutes to stretch" | Notch, voice and notification when it's due |
@@ -53,11 +56,13 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 | "Remember I like my coffee black" | Saved to Memory |
 | "Run study mode" | Runs that routine |
 | "Spawn ghost cursor and make a Word doc with 3 tips for exam prep" | The ghost does it on screen |
+| "What did James say?" / "what did I miss?" | Reads your recent notifications |
+| "Turn on do not disturb" | Notifications are collected quietly |
 | "Stop" / "never mind" | Cancels and goes quiet |
 
 ### Ghost cursor safety
 
-- It's instructed to **ask you** (in the notch and out loud, so you can answer yes/no by voice) before anything hard to undo. It's an AI, so keep an eye on it for important stuff.
+- It's instructed to **ask you** (in the notch and out loud, so you can just say yes or no, even while it's still asking) before anything hard to undo. It's an AI, so keep an eye on it for important stuff.
 - It's told to **never type passwords or card details**. If a login is needed it asks you to do it.
 - **Esc**, the stop button, or grabbing your mouse **stops the ghost** and hands control back to you.
 - It stops after a step limit (30 by default, change it in Settings).
@@ -65,8 +70,9 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 
 ### Privacy
 
-- Clap detection runs fully on your laptop. Audio is only recorded **after** you wake Jarvis, and that clip is sent to Gemini to understand what you said.
+- The wake word and clap detection run fully on your laptop. Audio is only recorded **after** you wake Jarvis, and that clip is sent to Gemini to understand what you said.
 - Screenshots are taken and sent to Gemini **only while the ghost cursor is working**.
+- Notifications are read on your laptop and only shown in the notch. Their text goes to Gemini only when you ask about them or reply.
 - Your API key is stored encrypted using your OS keychain (`safeStorage`). Settings, memories, reminders and the activity log live in your user data folder.
 
 ## Development
@@ -107,18 +113,21 @@ src/
     platform/           OS control: mouse/keyboard, volume, media keys, apps (Windows uses a
                         persistent PowerShell + SendInput helper; macOS uses JXA/AppleScript)
     scheduler.js        timers & reminders      weather.js   Open-Meteo (no key)
+    notifications.js    reads the OS notification store (Windows/macOS) or D-Bus (Linux)
   renderer/
     notch/              the notch UI and its spring animations
     center/             Command Center window
     listener/           hidden window that owns the mic and the voice
     overlay/            full-screen click-through layer that draws the ghost cursor
-    shared/             clap detector, WAV encoder, base styles
+    shared/             wake word, clap detector, WAV encoder, base styles
+    wakeword/           the "Hey Jarvis" models
 ```
+
+The wake word uses [openWakeWord](https://github.com/dscripka/openWakeWord) models (CC BY-NC-SA 4.0, non-commercial) run with ONNX Runtime; see `src/renderer/wakeword/README.md`.
 
 Models are configurable: by default Jarvis uses `gemini-flash-latest` for chat and for the ghost cursor (fast mode). Turn on **Ghost smart mode** in Settings to use `gemini-pro-latest` for tricky apps. The voice picks the newest Gemini TTS model your key can use. Use **Load my models** in Settings to pick any model your key can access.
 
 ### Not done yet
 
-- "Hey Jarvis" wake word (clap and hotkey work now)
 - Ghost cursor on secondary monitors
 - Signed/notarized installers

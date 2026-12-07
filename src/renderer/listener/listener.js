@@ -1,5 +1,6 @@
 /* Hidden, always-running window: owns the microphone and the voice.
-   - idle: watches for a double clap (audio never leaves the laptop in this mode)
+   - idle: waits for "Hey Jarvis" and/or a double clap, both detected on-device
+     (audio never leaves the laptop in this mode)
    - recording: captures one spoken command, stops on silence, sends WAV to main
    - speech: plays the natural Gemini voice (PCM from main), or the OS voice as a fallback */
 (() => {
@@ -10,7 +11,11 @@
     mode: 'idle', // idle | recording | paused
     ctx: null,
     detector: null,
-    config: { clap: true, sensitivity: 0.6, followUpSeconds: 8, bargeIn: true, voice: { enabled: true, name: '', rate: 1, pitch: 0.95 } },
+    config: { clap: false, sensitivity: 0.6, word: true, wordSensitivity: 0.5, followUpSeconds: 8, bargeIn: true, voice: { enabled: true, name: '', rate: 1, pitch: 0.95 } },
+    wake: null, // the "Hey Jarvis" detector once loaded
+    wakeCheck: null, // right after the wake word: is a command following in the same breath?
+    recent: [], // last ~1.5 s of clean audio, so "Hey Jarvis, open Notepad" keeps its start
+    idleNoise: 0.006,
     rec: null,
     meter: false,
     lastMeterAt: 0,
@@ -74,6 +79,60 @@
       });
     }
     emit('audio-ready', { sampleRate: ctx.sampleRate, cleanMic: state.cleanMic });
+    initWakeWord().catch((e) => emit('wake-status', { ok: false, message: e.message }));
+  }
+
+  // ---------- "Hey Jarvis" ----------
+  const wordThreshold = () => 0.85 - 0.5 * Math.max(0, Math.min(1, Number(state.config.wordSensitivity) || 0.5));
+
+  async function initWakeWord() {
+    if (!window.WakeWord) throw new Error('wake word engine missing');
+    if (!window.ort) await new Promise((r) => window.addEventListener('ort-ready', r, { once: true }));
+    const assets = await api.invoke('listener:wake-assets');
+    if (!assets) throw new Error('wake word files are missing from this build');
+    const ort = window.ort;
+    ort.env.wasm.numThreads = 1; // no cross-origin isolation in a file:// page
+    ort.env.wasm.wasmBinary = assets.wasm;
+    ort.env.logLevel = 'error';
+    const ww = new window.WakeWord({
+      ort,
+      sampleRate: state.ctx.sampleRate,
+      threshold: wordThreshold(),
+      models: { mel: assets.mel, emb: assets.emb, kw: assets.kw },
+      onWake: (score) => onWakeWord(score)
+    });
+    await ww.init();
+    state.wake = ww;
+    emit('wake-status', { ok: true });
+  }
+
+  function onWakeWord(score) {
+    if (!state.config.word || state.mode !== 'idle' || state.speaking) return;
+    emit('wake-heard', { score: Math.round(score * 100) / 100 });
+    // Keep everything from just before the name, then see whether a command follows straight away.
+    state.mode = 'wakecheck';
+    state.wakeCheck = { frames: state.recent.slice(), started: performance.now(), voiced: 0 };
+  }
+
+  function onWakeCheckFrame(frame, rms, now) {
+    const w = state.wakeCheck;
+    w.frames.push(frame);
+    const elapsed = now - w.started;
+    if (elapsed > 160) {
+      // The tail of "Jarvis" is over; real speech after it means a command in the same breath.
+      const voiced = rms > Math.max(0.015, state.idleNoise * 4);
+      w.voiced = voiced ? w.voiced + 1 : Math.max(0, w.voiced - 1);
+    }
+    if (w.voiced >= 4) {
+      state.wakeCheck = null;
+      state.mode = 'idle';
+      startRecording({ preroll: w.frames, speaking: true, now });
+      emit('wake-command');
+    } else if (elapsed > 850) {
+      state.wakeCheck = null;
+      state.mode = 'idle';
+      emit('wake-word');
+    }
   }
 
   function rmsOf(frame) {
@@ -94,6 +153,13 @@
       emit('level', { rms });
     }
     if (state.mode === 'recording') return onRecordFrame(frame, rms, now);
+    if (state.mode === 'wakecheck') return onWakeCheckFrame(frame, rms, now);
+    if (state.mode === 'idle') {
+      state.recent.push(frame);
+      if (state.recent.length > 140) state.recent.shift(); // ~1.5 s at 48 kHz
+      if (rms < state.idleNoise * 2.5) state.idleNoise = Math.max(0.0015, state.idleNoise * 0.98 + rms * 0.02);
+      if (state.wake && state.config.word && !state.speaking) state.wake.push(frame);
+    }
     // Only over the natural voice (which echo cancelling can remove), and not in the first moments
     // of playback while the canceller settles.
     if (state.mode === 'idle' && state.speaking && state.bargeOn && state.config.bargeIn && state.cleanMic && pcm.started && now - pcm.startedAt > 450) {
@@ -130,6 +196,8 @@
     if (!state.ctx) return emit('error', { message: 'Microphone is not ready.' });
     if (!opts.speaking) stopSpeaking();
     state.mode = 'recording';
+    state.recent = [];
+    state.wakeCheck = null;
     const now = opts.now || performance.now();
     state.rec = {
       chunks: opts.speaking ? [...(opts.preroll || [])] : [],
@@ -213,12 +281,18 @@
     const r = state.rec;
     state.rec = null;
     state.mode = 'idle';
+    if (state.wake) state.wake.hold(1500); // don't wake on the end of the command itself
     const wav = window.Wav.toWav16k(r.chunks, state.ctx.sampleRate);
     emit('recording-done', { wav, durationMs: Math.round(performance.now() - r.speechAt) });
   }
 
   function cancelRecording() {
+    if (state.mode === 'wakecheck') {
+      state.wakeCheck = null;
+      state.mode = 'idle';
+    }
     if (state.mode === 'recording') {
+      if (state.wake) state.wake.hold(1000);
       state.rec = null;
       state.mode = 'idle';
       emit('recording-cancelled');
@@ -443,6 +517,7 @@
       case 'config':
         state.config = { ...state.config, ...msg.config, voice: { ...state.config.voice, ...(msg.config.voice || {}) } };
         if (state.detector) state.detector.setSensitivity(state.config.sensitivity);
+        if (state.wake) state.wake.setThreshold(wordThreshold());
         break;
       case 'record':
         startRecording(msg);

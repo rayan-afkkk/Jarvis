@@ -225,6 +225,43 @@ class Gemini {
     return res.text.replace(/^["']|["']$/g, '').trim();
   }
 
+  /**
+   * Decide a spoken yes/no answer straight from the audio (handles English, Urdu, Hindi and mixes).
+   * Returns { answer: true | false | null, heard }.
+   */
+  async answerYesNo(model, wavBase64, question, signal) {
+    const res = await this.generate({
+      model,
+      signal,
+      timeoutMs: 20000,
+      thinkingLevel: 'minimal',
+      responseMimeType: 'application/json',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { inlineData: { mimeType: 'audio/wav', data: wavBase64 } },
+            {
+              text:
+                `The speaker was just asked: "${String(question).slice(0, 200)}". They may answer in English, Urdu or Hindi ` +
+                '(e.g. "haan", "theek hai", "bhej do" mean yes; "nahi", "mat karo", "ruko" mean no). ' +
+                'Reply as JSON: {"answer": "yes" | "no" | "unclear", "heard": "<what they said, Roman script>"}. ' +
+                'Use "unclear" for silence, noise, or an answer that is neither.'
+            }
+          ]
+        }
+      ]
+    });
+    let j = null;
+    try {
+      j = JSON.parse(res.text.replace(/^```(?:json)?|```$/g, '').trim());
+    } catch {
+      j = null;
+    }
+    const a = j && String(j.answer || '').toLowerCase();
+    return { answer: a === 'yes' ? true : a === 'no' ? false : null, heard: (j && j.heard) || (j ? '' : res.text) };
+  }
+
   async listModels() {
     const key = this.getApiKey();
     if (!key) throw new GeminiError('No Gemini API key yet.', 0);

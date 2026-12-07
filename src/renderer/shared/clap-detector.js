@@ -19,6 +19,10 @@
       this.maxGapMs = 750;
       this.decayWindowMs = 140;
       this.cooldownMs = 1500;
+      // A real double clap stands alone: quiet just before it and just after it. Typing is a train of
+      // clicks, so any other sharp sound in these windows cancels the double clap.
+      this.quietBeforeMs = 500;
+      this.quietAfterMs = 380;
       this.reset();
     }
 
@@ -38,6 +42,8 @@
       this.refractoryUntil = 0;
       this.cooldownUntil = 0;
       this.busyUntil = 0;
+      this.transients = []; // times of any sharp onset, clap-sized or not
+      this.pending = null; // a double clap waiting for the quiet-after window
     }
 
     /** Feed one frame of samples (Float32Array). */
@@ -60,6 +66,24 @@
       const zcr = zc / n;
       const t = this.timeMs;
       this.timeMs += frameMs;
+
+      // Any sharp rise (even a soft key press) counts as activity.
+      if (rms > this.prevRms * 2 && rms > this.floor * 4) {
+        const last = this.transients[this.transients.length - 1];
+        if (last == null || t - last > 40) this.transients.push(t);
+        while (this.transients.length && this.transients[0] < t - 3000) this.transients.shift();
+      }
+      if (this.pending) {
+        const p = this.pending;
+        if (this.transients.some((x) => x > p.second + 60)) {
+          this.pending = null; // more clicks right after: typing, not a double clap
+          this.lastClapMs = -1e9;
+        } else if (t - p.second >= this.quietAfterMs) {
+          this.pending = null;
+          this.cooldownUntil = p.second + this.cooldownMs;
+          this.onDoubleClap(p.second);
+        }
+      }
 
       // Track an in-flight candidate: a real clap decays quickly.
       if (this.candidate) {
@@ -101,10 +125,19 @@
       if (t < this.cooldownUntil) return;
       this.onClap(t);
       const gap = t - this.lastClapMs;
+      if (this.pending) {
+        // A third clap before the quiet-after window closed.
+        this.pending = null;
+        this.lastClapMs = t;
+        return;
+      }
       if (gap >= this.minGapMs && gap <= this.maxGapMs) {
+        const first = this.lastClapMs;
         this.lastClapMs = -1e9;
-        this.cooldownUntil = t + this.cooldownMs;
-        this.onDoubleClap(t);
+        const noisyBefore = this.transients.some((x) => x < first - 60 && x > first - this.quietBeforeMs);
+        const noisyBetween = this.transients.some((x) => x > first + 60 && x < t - 60);
+        if (noisyBefore || noisyBetween) return;
+        this.pending = { first, second: t };
       } else {
         this.lastClapMs = t;
       }

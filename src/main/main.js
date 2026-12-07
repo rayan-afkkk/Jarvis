@@ -11,6 +11,7 @@ const { Gemini } = require('./gemini');
 const { Assistant } = require('./assistant');
 const { createTools, addLesson } = require('./tools');
 const { Scheduler } = require('./scheduler');
+const { NotificationWatcher } = require('./notifications');
 const { GhostAgent } = require('./ghost');
 const { Tts, chunkText, GEMINI_VOICES, STYLE_HINT } = require('./tts');
 const weather = require('./weather');
@@ -122,8 +123,83 @@ function goIdle() {
   if (ghost && ghost.running) return; // ghost owns the notch while running
   flow.phase = 'idle';
   flow.ghostAwaitingTask = false;
+  flow.replyTo = null;
   setNotchFocusable(false);
   notch({ mode: 'idle' });
+  pushLive();
+  // Notifications that came in while Jarvis was busy.
+  if (notifs.queue.length) setTimeout(() => flow.phase === 'idle' && showNextNotification(), 450);
+}
+
+// ---------- Notifications in the notch ----------
+const notifs = { queue: [], unread: 0, current: null, hover: false };
+let notifier = null;
+
+function startNotifications() {
+  if (notifier) notifier.stop();
+  notifier = null;
+  if (settings.get('notifications.mirror') === false || settings.get('skills.notifications') === false) {
+    pushCenterState();
+    return;
+  }
+  // JARVIS_NOTIF_DB points tests at a stand-in notification database.
+  notifier = new NotificationWatcher({ log, dbPath: process.env.JARVIS_NOTIF_DB || null });
+  notifier.on('notification', onOsNotification);
+  notifier.on('status', (st) => {
+    if (st.startsWith('unavailable')) log(`Notifications in the notch are off: ${st.replace(/^unavailable: /, '')}`);
+    pushCenterState();
+  });
+  notifier.start();
+}
+
+function onOsNotification(n) {
+  const muted = (settings.get('notifications.mutedApps') || []).map((x) => String(x).toLowerCase());
+  if (muted.includes(n.app.toLowerCase())) return;
+  pushCenterState();
+  if (settings.get('notifications.dnd')) {
+    notifs.unread++;
+    pushLive();
+    return;
+  }
+  notifs.queue.push(n);
+  showNextNotification();
+}
+
+function showNextNotification() {
+  if (!notifs.queue.length) return;
+  if (ghost.running || !['idle', 'notify'].includes(flow.phase) || notifs.hover) {
+    // Busy: hold them and show a dot in the notch; they appear once Jarvis is free.
+    notifs.unread = notifs.queue.length;
+    pushLive();
+    return;
+  }
+  // A backlog collapses into the newest one plus "+N more".
+  const n = notifs.queue.pop();
+  const more = notifs.queue.length;
+  notifs.queue = [];
+  notifs.current = n;
+  notifs.unread = 0;
+  flow.phase = 'notify';
+  clearCollapse();
+  notch({ mode: 'notify', app: n.app, title: n.title, body: n.body, icon: n.icon, at: n.at, more });
+  pushLive();
+  const say = settings.get('notifications.speak') && settings.get('voice.enabled');
+  if (say) speak(`${n.app}, from ${n.title}: ${String(n.body).slice(0, 140)}`).then(() => flow.phase === 'notify' && !notifs.hover && collapseLater(2500));
+  else collapseLater(7000);
+}
+
+function notificationList() {
+  return notifier ? notifier.recent : [];
+}
+
+/** Small always-on extras in the idle notch: a running timer and unread notifications. */
+function pushLive() {
+  const soon = scheduler ? scheduler.list().find((r) => r.kind === 'timer' && r.at - Date.now() < 3 * 3600000) : null;
+  send(notchWin, 'notch:live', {
+    timer: soon ? { at: soon.at, label: soon.text } : null,
+    unread: notifs.unread,
+    dnd: !!settings.get('notifications.dnd')
+  });
 }
 
 function toast(text, kind = 'ok', meta = '', ms = 3200) {
@@ -272,8 +348,8 @@ async function transcribe(wav) {
 // ---------- Conversation flow ----------
 const MULTI_STEP = /\b(and|then|after that|afterwards|also|plus|aur|phir|uske baad|aur phir)\b|[.;]\s+\S/i;
 
-async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bargedIn = false, afterSpeech = false } = {}) {
-  if (chime === undefined) chime = !followUp && !bargedIn; // hotkey / Talk button: same cue as a clap
+async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bargedIn = false, afterSpeech = false, already = false } = {}) {
+  if (chime === undefined) chime = !followUp && !bargedIn && !already; // hotkey / Talk button: same cue as waking
   if (!getApiKey()) {
     toast('Add your Gemini API key first', 'error');
     showCenter('settings');
@@ -284,7 +360,7 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
   if (!bargedIn) stopSpeaking();
   notch({ mode: 'listening', text: bargedIn ? 'Go on…' : prompt });
   const seq = ++flow.listenSeq;
-  const rec = await listen(followUp ? settings.get('wake.followUpSeconds') : 8, { chime, already: bargedIn, afterSpeech });
+  const rec = await listen(followUp ? settings.get('wake.followUpSeconds') : 8, { chime, already: bargedIn || already, afterSpeech });
   if (seq !== flow.listenSeq || flow.phase !== 'listening') return; // something else took over
   if (!rec) {
     goIdle();
@@ -332,9 +408,16 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
 
   let res;
   try {
+    const replyTo = flow.replyTo;
+    flow.replyTo = null;
     res = await assistant.handle('', {
       source: 'voice',
       audio: wav64,
+      context: replyTo
+        ? `The user is answering this ${replyTo.app} notification from "${replyTo.title}": "${String(replyTo.body).slice(0, 300)}". ` +
+          `If they dictate a reply, use start_ghost_task to open ${replyTo.app}, find the chat with ${replyTo.title} and type their reply ` +
+          '(it will ask before sending). If they ask something else, just help.'
+        : '',
       // Needs the transcript to rule out multi-step requests; it usually lands first, but give it a moment.
       quickOk: async () => {
         if (heard === null) await Promise.race([transcriptP, new Promise((r) => setTimeout(r, 700))]);
@@ -446,6 +529,13 @@ async function deliverReply(res, { heard, source, turn }) {
 
 /** The user started talking while Jarvis was speaking: stop and listen. */
 function onBargeIn() {
+  if (flow.phase === 'confirm' && flow.confirmPending) {
+    // Answering the question before it was fully asked: that recording is the answer.
+    speakGen++;
+    flow.confirmBargedIn = true;
+    if (speakResolve) speakResolve();
+    return;
+  }
   if (ghost.running || !['reply', 'greet'].includes(flow.phase)) {
     // Not a moment where interrupting makes sense: drop the recording.
     listenerCmd({ type: 'cancel-record' });
@@ -495,17 +585,30 @@ async function briefingText() {
   return parts.join(' ');
 }
 
-async function onDoubleClap() {
-  send(centerWin, 'center:clap', 'double');
+/** "Hey Jarvis" followed by a command in the same breath: the listener is already recording it. */
+function onWakeCommand() {
+  if (ghost.running || ['listening', 'thinking', 'confirm'].includes(flow.phase) || !getApiKey()) {
+    listenerCmd({ type: 'cancel-record' });
+    if (!getApiKey()) onWake('word');
+    return;
+  }
+  stopSpeaking();
+  clearCollapse();
+  log('Woke on "Hey Jarvis"');
+  voiceTurn({ already: true, prompt: 'Listening…' });
+}
+
+async function onWake(kind = 'clap') {
+  if (kind === 'clap') send(centerWin, 'center:clap', 'double');
   if (ghost.running || ['listening', 'thinking', 'confirm'].includes(flow.phase)) return;
   if (!getApiKey()) {
-    toast('Clap heard. Add your Gemini key to start', 'error', '', 5000);
+    toast(`${kind === 'word' ? 'Heard you' : 'Clap heard'}. Add your Gemini key to start`, 'error', '', 5000);
     showCenter('settings');
     return;
   }
   stopSpeaking();
   clearCollapse();
-  log('Woke on double clap');
+  log(kind === 'word' ? 'Woke on "Hey Jarvis"' : 'Woke on double clap');
   const now = new Date();
   const title = greetingFor(now, settings.get('userName') || settings.get('userTitle') || '');
 
@@ -527,7 +630,7 @@ async function onDoubleClap() {
   notch({
     mode: 'greet',
     title,
-    sub: `Double clap · ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
+    sub: `${kind === 'word' ? 'Hey Jarvis' : 'Double clap'} · ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
     temp: w ? `${w.tempC}°` : '',
     line
   });
@@ -559,20 +662,49 @@ function confirm(question) {
     };
     flow.confirmPending = finish;
     const timer = setTimeout(() => finish(false, 'timeout'), 45000);
-    // Voice answer in parallel with the buttons.
+    // Voice answer in parallel with the buttons. You can answer while it's still asking.
     (async () => {
-      await speak(question);
-      for (let attempt = 0; attempt < 2 && !settled; attempt++) {
-        const rec = await listen(10);
-        if (settled || !rec) continue;
-        try {
-          const t = await transcribe(rec.wav);
-          const verdict = classifyYesNo(t);
-          if (verdict !== null) return finish(verdict, `voice: "${t}"`);
-        } catch {}
+      flow.confirmBargedIn = false;
+      await speak(question, { interruptible: true });
+      let first = true;
+      while (!settled) {
+        const already = first && flow.confirmBargedIn;
+        const rec = await listen(15, { already, afterSpeech: first && !already });
+        first = false;
+        if (settled) return;
+        if (!rec) {
+          if (flow.phase !== 'confirm') return; // something else took the mic over
+          continue; // nothing said yet: keep waiting for the buttons or a spoken answer
+        }
+        notch({ mode: 'confirm', question, note: 'Got it…' });
+        const verdict = await judgeAnswer(rec.wav, question);
+        if (settled) return;
+        if (verdict.answer !== null) return finish(verdict.answer, `voice: "${verdict.heard}"`);
+        notch({ mode: 'confirm', question, note: 'Say yes or no' });
       }
     })();
   });
+}
+
+/** Yes or no from a spoken answer: Gemini hears it directly; the transcript + word list is the backup. */
+async function judgeAnswer(wav, question) {
+  const b64 = Buffer.from(wav instanceof ArrayBuffer ? new Uint8Array(wav) : wav).toString('base64');
+  const model = settings.get('transcribeModel') || settings.get('chatModel');
+  try {
+    const r = await gemini.answerYesNo(model, b64, question);
+    if (r.answer !== null) return r;
+    const local = classifyYesNo(r.heard);
+    if (local !== null) return { answer: local, heard: r.heard };
+    return r;
+  } catch (e) {
+    log(`Couldn't judge the answer (${e.message}); trying the transcript.`);
+    try {
+      const t = await transcribe(wav);
+      return { answer: classifyYesNo(t), heard: t };
+    } catch {
+      return { answer: null, heard: '' };
+    }
+  }
 }
 
 // ---------- Routines ----------
@@ -804,12 +936,30 @@ function createListener() {
   });
 }
 
+let wakeStatus = 'loading';
+ipcMain.handle('listener:wake-assets', () => {
+  const dir = path.join(__dirname, '..', 'renderer');
+  try {
+    const read = (...p) => fs.readFileSync(path.join(dir, ...p));
+    return {
+      mel: read('wakeword', 'melspectrogram.onnx'),
+      emb: read('wakeword', 'embedding_model.onnx'),
+      kw: read('wakeword', 'hey_jarvis_v0.1.onnx'),
+      wasm: read('vendor', 'ort', 'ort-wasm-simd-threaded.wasm')
+    };
+  } catch {
+    return null;
+  }
+});
+
 function sendListenerConfig() {
   listenerCmd({
     type: 'config',
     config: {
       clap: !!settings.get('wake.clap'),
       sensitivity: settings.get('wake.clapSensitivity'),
+      word: settings.get('wake.word') !== false,
+      wordSensitivity: settings.get('wake.wordSensitivity'),
       followUpSeconds: settings.get('wake.followUpSeconds'),
       bargeIn: settings.get('wake.bargeIn') !== false,
       voice: settings.get('voice')
@@ -869,13 +1019,25 @@ function createTray() {
         { label: 'Open Command Center', click: () => showCenter() },
         { type: 'separator' },
         {
-          label: 'Listen for double clap',
+          label: 'Wake on “Hey Jarvis”',
+          type: 'checkbox',
+          checked: settings.get('wake.word') !== false,
+          click: (item) => {
+            settings.set('wake.word', item.checked);
+            sendListenerConfig();
+            pushCenterState();
+            send(notchWin, 'notch:config', notchConfig());
+          }
+        },
+        {
+          label: 'Wake on double clap',
           type: 'checkbox',
           checked: !!settings.get('wake.clap'),
           click: (item) => {
             settings.set('wake.clap', item.checked);
             sendListenerConfig();
             pushCenterState();
+            send(notchWin, 'notch:config', notchConfig());
           }
         },
         { type: 'separator' },
@@ -914,7 +1076,7 @@ function notchConfig() {
   const pref = settings.get('notchStyle');
   return {
     accent: settings.get('accent'),
-    micOn: micReady && settings.get('wake.clap'),
+    micOn: micReady && (settings.get('wake.word') !== false || !!settings.get('wake.clap')),
     style: pref === 'notch' || pref === 'island' ? pref : IS_MAC ? 'notch' : 'island'
   };
 }
@@ -925,6 +1087,9 @@ function applySettings() {
   sendListenerConfig();
   send(notchWin, 'notch:config', notchConfig());
   rebuildTray();
+  const wantNotifs = settings.get('notifications.mirror') !== false && settings.get('skills.notifications') !== false;
+  if (wantNotifs !== !!notifier) startNotifications();
+  pushLive();
   pushCenterState();
 }
 
@@ -944,6 +1109,9 @@ function centerState() {
     geminiVoices: GEMINI_VOICES,
     defaultStyle: STYLE_HINT,
     ttsModel: tts.model || '',
+    wakeStatus,
+    notificationStatus: notifier ? notifier.status : 'off',
+    notifications: notificationList().slice(0, 12).map(({ app, title, body, at }) => ({ app, title, body, at })),
     lessons: data.get('ghostLessons') || [],
     uptimeMs: Date.now() - startedAt,
     version: app.getVersion(),
@@ -958,7 +1126,7 @@ function wireIpc() {
     switch (ev.type) {
       case 'audio-ready':
         micReady = true;
-        send(notchWin, 'notch:config', { micOn: !!settings.get('wake.clap') });
+        send(notchWin, 'notch:config', notchConfig());
         break;
       case 'error':
         micReady = micReady && !/Microphone/.test(ev.message);
@@ -969,7 +1137,21 @@ function wireIpc() {
         send(centerWin, 'center:clap', 'single');
         break;
       case 'double-clap':
-        onDoubleClap();
+        onWake('clap');
+        break;
+      case 'wake-word':
+        onWake('word');
+        break;
+      case 'wake-command':
+        onWakeCommand();
+        break;
+      case 'wake-heard':
+        send(centerWin, 'center:clap', 'word');
+        break;
+      case 'wake-status':
+        wakeStatus = ev.ok ? 'ready' : `unavailable: ${ev.message}`;
+        if (!ev.ok) log(`“Hey Jarvis” is unavailable (${ev.message}). Double clap or the hotkey still work.`);
+        pushCenterState();
         break;
       case 'barge-in':
         onBargeIn();
@@ -1017,7 +1199,10 @@ function wireIpc() {
     }
   });
 
-  ipcMain.on('notch:ready', () => send(notchWin, 'notch:config', notchConfig()));
+  ipcMain.on('notch:ready', () => {
+    send(notchWin, 'notch:config', notchConfig());
+    pushLive();
+  });
   ipcMain.on('notch:interactive', (_e, on) => {
     if (!IS_LINUX && notchWin) notchWin.setIgnoreMouseEvents(!on, { forward: true });
   });
@@ -1065,6 +1250,41 @@ function wireIpc() {
         break;
       case 'stop-ghost':
         ghost.stop('Stopped. You pressed stop.');
+        break;
+      case 'hover':
+        notifs.hover = !!a.on;
+        if (['notify', 'notifylist'].includes(flow.phase)) {
+          if (a.on) clearCollapse();
+          else collapseLater(3500);
+        }
+        break;
+      case 'notify-read': {
+        const n = notifs.current;
+        if (!n) break;
+        clearCollapse();
+        speak(`${n.app}, from ${n.title}. ${n.body}`).then(() => ['notify', 'notifylist'].includes(flow.phase) && !notifs.hover && collapseLater(3000));
+        break;
+      }
+      case 'notify-reply': {
+        const n = notifs.current;
+        if (!n) break;
+        flow.replyTo = n;
+        voiceTurn({ prompt: `Reply to ${n.title}…`, chime: true });
+        flow.replyTo = n; // voiceTurn may reset state while starting; keep the context for this turn
+        break;
+      }
+      case 'notify-open': {
+        const n = notifs.current;
+        goIdle();
+        if (n) platform.openApp(n.app).catch(() => toast(`Couldn't open ${n.app}`, 'error'));
+        break;
+      }
+      case 'notify-more':
+        clearCollapse();
+        flow.phase = 'notifylist';
+        notifs.unread = 0;
+        notch({ mode: 'notifylist', items: notificationList().slice(0, 6).map(({ app, title, body, at, icon }) => ({ app, title, body, at, icon })) });
+        pushLive();
         break;
       case 'snooze': {
         const r = flow.notchState;
@@ -1179,7 +1399,13 @@ app.whenReady().then(async () => {
     },
     scheduler,
     runRoutine: (name) => runRoutine(name, { fromModel: true }),
-    startGhost: (task) => startGhost(task)
+    startGhost: (task) => startGhost(task),
+    recentNotifications: () => notificationList(),
+    notificationStatus: () => (notifier ? (notifier.status === 'watching' ? 'Nothing new yet.' : notifier.status) : 'Notifications in the notch are turned off.'),
+    onSettingsChanged: () => {
+      pushLive();
+      pushCenterState();
+    }
   });
 
   assistant = new Assistant({
@@ -1228,6 +1454,8 @@ app.whenReady().then(async () => {
   createNotch();
   // Build the ghost overlay now (hidden) so spawning the ghost is instant.
   setTimeout(() => ensureOverlay(), 1500);
+  setTimeout(() => !notifier && startNotifications(), 2000);
+  setInterval(() => pushLive(), 4000);
   // Warm the slow first-time lookups so the first command is as quick as the rest.
   setTimeout(() => {
     platform.listApps().catch(() => {});
@@ -1245,7 +1473,7 @@ app.whenReady().then(async () => {
     settings.set('firstRunDone', true);
   }
   log('Jarvis started');
-  setTimeout(() => toast('Jarvis is alive · clap twice', 'ok', '', 3500), 1200);
+  setTimeout(() => toast(settings.get('wake.word') !== false ? 'Jarvis is alive · say “Hey Jarvis”' : 'Jarvis is alive · clap twice', 'ok', '', 3500), 1200);
 });
 
 function toolLabel(name, args = {}) {
