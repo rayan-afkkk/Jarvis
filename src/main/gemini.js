@@ -262,7 +262,8 @@ class Gemini {
     return { answer: a === 'yes' ? true : a === 'no' ? false : null, heard: (j && j.heard) || (j ? '' : res.text) };
   }
 
-  async listModels() {
+  /** Every model the key can use: [{ name, displayName, supportedGenerationMethods }]. */
+  async listRawModels() {
     const key = this.getApiKey();
     if (!key) throw new GeminiError('No Gemini API key yet.', 0);
     const out = [];
@@ -272,15 +273,17 @@ class Gemini {
       const res = await fetch(url, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(15000) });
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new GeminiError(friendlyError(res.status, json), res.status);
-      for (const m of json.models || []) {
-        if ((m.supportedGenerationMethods || []).includes('generateContent') && /gemini/i.test(m.name)) {
-          out.push({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name, tts: /tts/i.test(m.name) });
-        }
-      }
-      pageToken = json.nextPageToken;
+      out.push(...((json && json.models) || []));
+      pageToken = json && json.nextPageToken;
       if (!pageToken) break;
     }
     return out;
+  }
+
+  async listModels() {
+    return (await this.listRawModels())
+      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/i.test(m.name))
+      .map((m) => ({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name, tts: /tts/i.test(m.name) }));
   }
 }
 

@@ -23,7 +23,8 @@
     speakQueue: 0,
     bargeOn: false, // main arms this while a reply is playing, so talking over Jarvis interrupts it
     barge: { score: 0, noise: 0.01, pre: [] },
-    cleanMic: false
+    cleanMic: false,
+    live: null // realtime conversation: mic audio streams to main as 16 kHz PCM
   };
 
   const emit = (type, data = {}) => api.send('listener:event', { type, ...data });
@@ -126,6 +127,12 @@
     if (w.voiced >= 4) {
       state.wakeCheck = null;
       state.mode = 'idle';
+      if (state.config.live) {
+        // Realtime: stream everything from just before "Hey Jarvis" and let the model hear the command.
+        liveStart({ preroll: w.frames });
+        emit('wake-command', { live: true });
+        return;
+      }
       startRecording({ preroll: w.frames, speaking: true, now });
       emit('wake-command');
     } else if (elapsed > 850) {
@@ -142,7 +149,58 @@
   }
 
   function onRawFrame(frame) {
-    if (state.mode === 'idle' && !state.speaking) state.detector.process(frame);
+    if (state.mode === 'idle' && !state.speaking && !state.live) state.detector.process(frame);
+  }
+
+  // ---------- Realtime conversation ----------
+  function liveStart({ preroll = [], chime: withChime = false } = {}) {
+    if (!state.ctx) return;
+    if (state.live) return; // already streaming
+    state.live = { rs: new window.WakeWord.To16k(state.ctx.sampleRate), buf: [], voiced: 0, lastVoiceEmit: 0, noise: Math.max(0.004, state.idleNoise) };
+    if (state.wake) state.wake.hold(600000);
+    if (withChime) chime();
+    for (const f of preroll) liveFrame(f, 0, performance.now(), true);
+  }
+
+  function liveStop() {
+    if (!state.live) return;
+    liveFlush();
+    state.live = null;
+    if (state.wake) {
+      state.wake.blockedUntil = 0;
+      state.wake.hold(1200);
+    }
+  }
+
+  function liveFlush() {
+    const l = state.live;
+    if (!l || !l.buf.length) return;
+    const pcm = new Int16Array(l.buf.length);
+    for (let i = 0; i < l.buf.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(l.buf[i] * 32767)));
+    l.buf = [];
+    emit('live-audio', { pcm: pcm.buffer });
+  }
+
+  function liveFrame(frame, rms, now, preroll = false) {
+    const l = state.live;
+    // A confirmation is being recorded the classic way; without talk-over, stay quiet while Jarvis speaks.
+    if (state.mode === 'recording') return;
+    if (!preroll && state.speaking && !state.config.bargeIn) return;
+    l.rs.push(frame, l.buf);
+    if (l.buf.length >= 1600) liveFlush(); // every 100 ms
+    if (preroll) return;
+    // Local voice activity: only to keep the conversation open and animate the notch.
+    const voiced = rms > Math.max(0.015, l.noise * 3.5);
+    if (!voiced) l.noise = l.noise * 0.98 + rms * 0.02;
+    l.voiced = voiced ? l.voiced + 1 : 0;
+    if (l.voiced >= 3 && now - l.lastVoiceEmit > 250) {
+      l.lastVoiceEmit = now;
+      emit('live-voice');
+    }
+    if (voiced && (!l.lastLevelAt || now - l.lastLevelAt > 60)) {
+      l.lastLevelAt = now;
+      emit('speech-level', { rms: Math.min(1, rms * 8) });
+    }
   }
 
   function onSpeechFrame(frame) {
@@ -152,17 +210,18 @@
       state.lastMeterAt = now;
       emit('level', { rms });
     }
+    if (state.live) liveFrame(frame, rms, now);
     if (state.mode === 'recording') return onRecordFrame(frame, rms, now);
     if (state.mode === 'wakecheck') return onWakeCheckFrame(frame, rms, now);
     if (state.mode === 'idle') {
       state.recent.push(frame);
       if (state.recent.length > 140) state.recent.shift(); // ~1.5 s at 48 kHz
       if (rms < state.idleNoise * 2.5) state.idleNoise = Math.max(0.0015, state.idleNoise * 0.98 + rms * 0.02);
-      if (state.wake && state.config.word && !state.speaking) state.wake.push(frame);
+      if (state.wake && state.config.word && !state.speaking && !state.live) state.wake.push(frame);
     }
     // Only over the natural voice (which echo cancelling can remove), and not in the first moments
     // of playback while the canceller settles.
-    if (state.mode === 'idle' && state.speaking && state.bargeOn && state.config.bargeIn && state.cleanMic && pcm.started && now - pcm.startedAt > 450) {
+    if (state.mode === 'idle' && !state.live && state.speaking && state.bargeOn && state.config.bargeIn && state.cleanMic && pcm.started && now - pcm.startedAt > 450) {
       watchBargeIn(frame, rms, now);
     }
   }
@@ -521,6 +580,12 @@
         break;
       case 'record':
         startRecording(msg);
+        break;
+      case 'live-start':
+        liveStart({ chime: !!msg.chime });
+        break;
+      case 'live-stop':
+        liveStop();
         break;
       case 'barge':
         state.bargeOn = !!msg.on;

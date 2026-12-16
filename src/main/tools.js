@@ -55,6 +55,31 @@ const DECLARATIONS = {
     },
     { name: 'do_not_disturb', description: 'Turn do-not-disturb on or off: while on, notifications are collected quietly instead of popping up in the notch.', parameters: obj({ on: { type: 'boolean', description: 'true to turn it on' } }, ['on']) }
   ],
+  screen: [
+    {
+      name: 'look_at_screen',
+      description:
+        "See what is on the user's screen right now and answer a question about it. Use it whenever they say this/that/here/on my screen, " +
+        'ask what something is, or want what they are looking at explained, summarized, translated, answered or replied to ' +
+        '(an email, a chat, an error, a web page, code, a quiz question). Ask a specific question; the answer quotes the text that matters.',
+      parameters: obj({ question: S('What to find out, e.g. "What does the email from James say?"') }, ['question'])
+    },
+    {
+      name: 'get_selected_text',
+      description:
+        'The text the user has selected (highlighted) in the app they are using. Use it when they talk about "this text", "the selected part" ' +
+        'or "what I highlighted", or ask to rewrite, fix, translate, summarize or explain a selection.',
+      parameters: obj({})
+    },
+    {
+      name: 'write_text',
+      description:
+        'Write text into the app the user is using, at the cursor; selected text is replaced. Use it when they want the result in their document, ' +
+        'email or chat box: "rewrite this", "fix the grammar", "reply saying...", "write a paragraph about...". It only writes, it never sends. ' +
+        'Write exactly the final text, with no quotes or commentary around it.',
+      parameters: obj({ text: S('The exact text to put in') }, ['text'])
+    }
+  ],
   routines: [
     { name: 'run_routine', description: 'Run one of the user\'s saved routines by name.', parameters: obj({ name: S('Routine name') }, ['name']) }
   ],
@@ -315,6 +340,20 @@ function createTools(ctx) {
       settings.set('notifications.dnd', !!on);
       if (ctx.onSettingsChanged) ctx.onSettingsChanged();
       return { doNotDisturb: !!on };
+    },
+    async look_at_screen({ question }) {
+      if (!ctx.lookAtScreen) return { error: 'Seeing the screen is not available here.' };
+      return ctx.lookAtScreen(String(question || 'What is on the screen?'));
+    },
+    async get_selected_text() {
+      if (!ctx.readSelection) return { error: 'Not available here.' };
+      return ctx.readSelection();
+    },
+    async write_text({ text }) {
+      if (!ctx.writeText) return { error: 'Not available here.' };
+      const t = String(text || '');
+      if (!t.trim()) return { error: 'Nothing to write.' };
+      return ctx.writeText(t);
     },
     async teach_ghost({ tip }) {
       return { learned: addLesson(data, tip, 'user') };

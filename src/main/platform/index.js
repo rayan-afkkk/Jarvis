@@ -227,6 +227,36 @@ async function uiElements({ max = 80, budget = 900 } = {}) {
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
 }
 
+// ---------- The window the user is working in ----------
+/** { app, title, pid } of the foreground window, or null when it can't be told. Never throws. */
+async function activeWindow() {
+  try {
+    if (PLATFORM === 'win32') {
+      const r = await winHelper.call('window', {}, 3000);
+      return r ? { app: String(r.app || ''), title: String(r.title || ''), pid: Number(r.pid) || 0 } : null;
+    }
+    if (PLATFORM === 'darwin') {
+      const out = await jxa(
+        "var se = Application('System Events'); var p = se.processes.whose({ frontmost: true })[0]; var t = '';" +
+          ' try { t = p.windows[0].name(); } catch (e) {}' +
+          ' JSON.stringify({ app: p.name(), title: t || \'\', pid: p.unixId() });'
+      );
+      const r = JSON.parse(String(out).trim());
+      return { app: String(r.app || ''), title: String(r.title || ''), pid: Number(r.pid) || 0 };
+    }
+    const id = (await run('xdotool', ['getactivewindow'], { timeout: 1500 })).trim();
+    const title = (await run('xdotool', ['getwindowname', id], { timeout: 1500 })).trim();
+    const pid = Number((await run('xdotool', ['getwindowpid', id], { timeout: 1500 }).catch(() => '')).trim()) || 0;
+    let app = '';
+    try {
+      app = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
+    } catch {}
+    return { app, title, pid };
+  } catch {
+    return null;
+  }
+}
+
 // ---------- System controls ----------
 const system = {
   async getVolume() {
@@ -365,4 +395,4 @@ function stopAll() {
   if (winHelper) winHelper.stop();
 }
 
-module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks, uiElements, winHelper };
+module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks, uiElements, activeWindow, winHelper };

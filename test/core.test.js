@@ -506,3 +506,22 @@ test('notification tools filter by app and sender, and toggle do-not-disturb', a
   assert.strictEqual(settings.get('notifications.dnd'), true);
   assert.strictEqual(changed, 1);
 });
+
+test('screen tools go through the app: look, read the selection, write into the app', async () => {
+  const calls = [];
+  const { tools } = makeTools({
+    lookAtScreen: async (q) => (calls.push(`look:${q}`), { answer: 'An email from James' }),
+    readSelection: async () => (calls.push('read'), { selected: 'teh quick fox' }),
+    writeText: async (t) => (calls.push(`write:${t}`), { written: true })
+  });
+  assert.strictEqual((await tools.run('look_at_screen', { question: 'What is this?' })).answer, 'An email from James');
+  assert.strictEqual((await tools.run('get_selected_text')).selected, 'teh quick fox');
+  assert.deepStrictEqual(await tools.run('write_text', { text: 'the quick fox' }), { written: true });
+  assert.match((await tools.run('write_text', { text: '  ' })).error, /Nothing/);
+  assert.deepStrictEqual(calls, ['look:What is this?', 'read', 'write:the quick fox']);
+  const names = tools.enabledDeclarations().map((d) => d.name);
+  for (const n of ['look_at_screen', 'get_selected_text', 'write_text']) assert.ok(names.includes(n), n);
+  const { quickReply } = require('../src/main/assistant');
+  assert.strictEqual(quickReply('write_text', { text: 'x' }, { written: true }), 'Done.');
+  assert.strictEqual(quickReply('look_at_screen', {}, { answer: 'x' }), null); // the model phrases what it saw
+});

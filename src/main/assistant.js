@@ -69,6 +69,8 @@ function quickReply(name, args = {}, result = {}) {
       return args.action === 'write' ? 'Copied.' : null;
     case 'start_ghost_task':
       return 'On it.';
+    case 'write_text':
+      return result.written ? 'Done.' : null;
     case 'teach_ghost':
       return "Got it. The ghost will remember that.";
     case 'do_not_disturb':
@@ -134,6 +136,8 @@ class Assistant {
       'How you act:',
       '- When a tool can do what the user wants, call it immediately instead of explaining how. Chain several tools if needed.',
       '- After tools run, confirm briefly what you did. If a tool returns an error, say what went wrong in plain words.',
+      '- You can see the screen: when the user refers to something they are looking at ("this", "here", "what does it say", "reply to this"), call look_at_screen first instead of asking them to describe it.',
+      '- For a selection ("rewrite this", "translate what I highlighted") use get_selected_text, then write_text to put the result back if they want it in the app; otherwise just say it.',
       '- For multi-step work inside apps or websites (clicking, typing, filling forms, writing documents), call start_ghost_task with a complete, specific task.',
       '- Use remember when the user shares a lasting preference or fact about themselves, or asks you to remember something.',
       '- Never make up facts about the user\'s files, schedule or screen. Use tools, or say you don\'t know.',

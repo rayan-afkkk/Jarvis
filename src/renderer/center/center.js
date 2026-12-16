@@ -16,7 +16,7 @@
 
   let S = null; // full state from main
   const ACCENTS = ['#FF8A3D', '#A78BFA', '#B8F15A', '#5BD6F0', '#F2F2F2'];
-  const SKILL_LABELS = { apps: 'Apps & files', web: 'Web & YouTube', media: 'Music & volume', system: 'System', weather: 'Weather', timers: 'Timers & reminders', memory: 'Memory', routines: 'Routines', ghost: 'Ghost cursor', notifications: 'Notifications' };
+  const SKILL_LABELS = { apps: 'Apps & files', web: 'Web & YouTube', media: 'Music & volume', system: 'System', weather: 'Weather', timers: 'Timers & reminders', memory: 'Memory', routines: 'Routines', ghost: 'Ghost cursor', notifications: 'Notifications', screen: 'Screen & selection' };
   const STEP_TYPES = {
     open_app: { label: 'Open app', key: 'name', ph: 'Spotify' },
     open_url: { label: 'Open website', key: 'url', ph: 'github.com' },
@@ -71,6 +71,12 @@
     $('wsens').value = Math.round((get('wake.wordSensitivity') ?? 0.5) * 100);
     $('wsensVal').textContent = `${$('wsens').value}%`;
     if (S.wakeStatus && S.wakeStatus !== 'ready' && S.wakeStatus !== 'loading') $('wordStatus').textContent = `Not available: ${S.wakeStatus.replace(/^unavailable: /, '')}`;
+
+    $('liveStatus').textContent = !get('voice.live')
+      ? 'Off. Uses record, think, then speak'
+      : S.liveStatus
+        ? `${S.liveStatus.startsWith('On') ? 'Answers instantly as you talk, and you can cut in any time' : S.liveStatus}`
+        : 'Add your Gemini key to turn it on';
 
     // Notifications
     const ns = S.notificationStatus || 'off';

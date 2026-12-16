@@ -198,6 +198,36 @@ public static class JUia {
   $script:uia = $true
 } catch { }
 
+# The window the user is working in (kept separate so a failure here can't affect input).
+try {
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+public static class JWin {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+  public static string Title() {
+    IntPtr h = GetForegroundWindow();
+    var sb = new StringBuilder(512);
+    if (h != IntPtr.Zero) GetWindowText(h, sb, 512);
+    return sb.ToString();
+  }
+
+  public static int Pid() {
+    IntPtr h = GetForegroundWindow();
+    uint pid = 0;
+    if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid);
+    return (int)pid;
+  }
+}
+"@
+  $script:jwin = $true
+} catch { }
+
 [JInput]::Init()
 [Console]::Out.WriteLine('{"ready":true}')
 [Console]::Out.Flush()
@@ -223,6 +253,18 @@ while ($true) {
       'mute'   { [JAudio]::Mute([bool]$c.on) }
       'apps'   { $result = @(Get-StartApps | Select-Object Name, AppID) }
       'elements' { if ($script:uia) { $result = [JUia]::Elements([int]$c.max, [int]$c.budget) } }
+      'window' {
+        if (-not $script:jwin) { throw 'window info unavailable' }
+        $fgTitle = [JWin]::Title()
+        $fgPid = [JWin]::Pid()
+        $name = ''
+        try {
+          $p = Get-Process -Id $fgPid -ErrorAction Stop
+          $name = $p.ProcessName
+          try { if ($p.MainModule.FileVersionInfo.FileDescription) { $name = $p.MainModule.FileVersionInfo.FileDescription } } catch { }
+        } catch { }
+        $result = @{ title = [string]$fgTitle; app = $name; pid = [int]$fgPid }
+      }
       'ping'   { $result = @{ uia = $script:uia } }
       default  { throw "unknown op $($c.op)" }
     }

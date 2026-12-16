@@ -71,6 +71,7 @@ const DEFAULT_SETTINGS = {
   ghostSmart: false,
   ghostLearn: true,
   transcribeModel: 'gemini-flash-latest',
+  liveModel: 'auto', // realtime voice model; 'auto' picks the newest native-audio model the key can use
   userTitle: '',
   userName: '',
   city: '',
@@ -91,6 +92,7 @@ const DEFAULT_SETTINGS = {
   },
   voice: {
     enabled: true,
+    live: true, // realtime conversation (Gemini Live): instant replies, talk over it any time
     provider: 'gemini', // 'gemini' (natural) or 'system' (offline OS voice)
     geminiVoice: 'Charon',
     ttsModel: 'auto',
@@ -120,7 +122,8 @@ const DEFAULT_SETTINGS = {
     memory: true,
     routines: true,
     ghost: true,
-    notifications: true
+    notifications: true,
+    screen: true
   },
   routines: [
     {

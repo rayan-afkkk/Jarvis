@@ -21,6 +21,13 @@ const platform = require('../src/main/platform');
   console.log(`elements in ${Date.now() - t1} ms: title="${el && el.title}" count=${el && el.items ? el.items.length : 'n/a'}`);
   if (el && el.items) console.log(el.items.slice(0, 10));
   if (!el || !Array.isArray(el.items)) throw new Error('elements call returned nothing');
+  // The window the user is in (used for "what's this?" and the selection tools).
+  const w = await platform.winHelper.call('window', {}, 5000);
+  console.log('foreground window', w);
+  if (!w || typeof w.title !== 'string' || typeof w.pid !== 'number') throw new Error('window call returned nothing');
+  const aw = await platform.activeWindow();
+  console.log('activeWindow()', aw);
+  if (!aw) throw new Error('activeWindow() returned null');
   try {
     np.kill();
   } catch {}

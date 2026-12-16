@@ -13,6 +13,7 @@ const { createTools, addLesson } = require('./tools');
 const { Scheduler } = require('./scheduler');
 const { NotificationWatcher } = require('./notifications');
 const { GhostAgent } = require('./ghost');
+const { LiveSession, pickLiveModel } = require('./live');
 const { Tts, chunkText, GEMINI_VOICES, STYLE_HINT } = require('./tts');
 const weather = require('./weather');
 const platform = require('./platform');
@@ -210,6 +211,7 @@ function toast(text, kind = 'ok', meta = '', ms = 3200) {
 
 function setNotchFocusable(on) {
   if (!notchWin || notchWin.isDestroyed()) return;
+  if (on && !notchWin.isFocused()) noteActiveWindow(); // the app the user was in before typing to Jarvis
   if (!IS_LINUX) notchWin.setFocusable(on);
   if (on) notchWin.focus();
   else if (notchWin.isFocused()) notchWin.blur();
@@ -345,6 +347,311 @@ async function transcribe(wav) {
   return gemini.transcribe(settings.get('transcribeModel') || settings.get('chatModel'), buf.toString('base64'));
 }
 
+// ---------- Realtime voice (Gemini Live) ----------
+// One open session per conversation: the mic streams in, the voice streams back, the user can cut in,
+// and tools run in between. Falls back to the record -> think -> speak pipeline when unavailable.
+const liveInfo = { model: null, error: '', checking: false, failedAt: 0 };
+const live = {
+  id: 0, active: false, session: null, buffer: [], bufferBytes: 0,
+  heard: '', reply: '', playing: false, playGen: 0, first: false,
+  toolsRunning: 0, endAfterTurn: false, lastActivity: 0, lastVoiceAt: 0, awaiting: 0, thinkingShown: false,
+  timer: null, notchAt: 0
+};
+const END_CONVERSATION = {
+  name: 'end_conversation',
+  description: 'The user is done talking for now (they said bye, that is all, thanks that is it, stop, bas...). Call it after a very short goodbye.',
+  parameters: { type: 'object', properties: {} }
+};
+
+async function refreshLiveModel() {
+  if (!getApiKey() || liveInfo.checking) return;
+  const pinned = settings.get('liveModel');
+  if (pinned && pinned !== 'auto') {
+    liveInfo.model = pinned;
+    liveInfo.error = '';
+    sendListenerConfig();
+    return pushCenterState();
+  }
+  liveInfo.checking = true;
+  try {
+    liveInfo.model = pickLiveModel(await gemini.listRawModels());
+    liveInfo.error = liveInfo.model ? '' : 'Your API key has no realtime voice model.';
+  } catch (e) {
+    liveInfo.error = e.message;
+  } finally {
+    liveInfo.checking = false;
+  }
+  if (liveInfo.model) log(`Realtime voice ready (${liveInfo.model}).`);
+  sendListenerConfig();
+  pushCenterState();
+}
+
+function liveReady() {
+  return (
+    settings.get('voice.live') !== false &&
+    settings.get('voice.enabled') !== false &&
+    !!liveInfo.model &&
+    Date.now() - liveInfo.failedAt > 10 * 60 * 1000 &&
+    !!getApiKey() &&
+    micReady
+  );
+}
+
+function liveSystemPrompt(extra) {
+  const recent = [];
+  for (const c of assistant.history.slice(-12)) {
+    const t = (c.parts || []).filter((p) => typeof p.text === 'string').map((p) => p.text).join(' ').replace(/^\(spoken\) /, '').trim();
+    if (t && !/^\(/.test(t)) recent.push(`${c.role === 'model' ? 'Jarvis' : 'User'}: ${t.slice(0, 300)}`);
+  }
+  const style = settings.get('voice.style');
+  return [
+    assistant.systemPrompt(),
+    '',
+    'This is a live voice conversation: you hear the user directly and answer out loud straight away.',
+    '- Sound natural and quick, like talking to a friend. One or two short sentences unless they ask for more.',
+    '- If you need a tool, call it right away; you may say a couple of words first ("One sec.").',
+    '- If what you heard was not meant for you (background talk, a half word), say nothing.',
+    '- When they are done (bye, that is all, thanks that is it, stop, bas), give a two-word goodbye and call end_conversation.',
+    style ? `- Voice style: ${style}` : '',
+    extra ? `\nRight now: ${extra}` : '',
+    recent.length ? `\nEarlier in this conversation:\n${recent.join('\n')}` : ''
+  ]
+    .filter((l) => l !== '')
+    .join('\n');
+}
+
+function liveTouch() {
+  live.lastActivity = Date.now();
+}
+
+function liveNotch(state, throttle = false) {
+  if (ghost.running) return;
+  const now = Date.now();
+  if (throttle && now - live.notchAt < 140) return;
+  live.notchAt = now;
+  notch(state);
+}
+
+function stopLivePlayback() {
+  if (!live.playing) return;
+  live.playing = false;
+  live.playGen = 0;
+  speakGen++;
+  listenerCmd({ type: 'stop-speaking' });
+}
+
+/**
+ * Start (or keep) a realtime conversation.
+ * preStreaming: the listener is already streaming (it heard "Hey Jarvis" plus a command).
+ * greet: a line for the model to open with.
+ */
+function startLive({ chime = false, prompt = 'Listening…', preStreaming = false, greet = '', context = '' } = {}) {
+  if (live.active) {
+    if (!live.playing && !ghost.running) {
+      flow.phase = 'listening';
+      liveNotch({ mode: 'listening', text: prompt });
+    }
+    return true;
+  }
+  clearCollapse();
+  stopSpeaking();
+  const myId = ++live.id;
+  Object.assign(live, {
+    active: true, session: null, buffer: [], bufferBytes: 0, heard: '', reply: '', playing: false, playGen: 0,
+    toolsRunning: 0, endAfterTurn: false, lastActivity: Date.now(), lastVoiceAt: 0, awaiting: 0, thinkingShown: false
+  });
+  flow.phase = 'listening';
+  flow.lastSource = 'voice';
+  liveNotch({ mode: 'listening', text: prompt });
+  if (!preStreaming) listenerCmd({ type: 'live-start', chime });
+
+  const session = new LiveSession({
+    apiKey: getApiKey(),
+    model: liveInfo.model,
+    system: liveSystemPrompt(context || appContext()),
+    tools: [...tools.enabledDeclarations(), END_CONVERSATION],
+    voice: settings.get('voice.geminiVoice') || 'Charon'
+  });
+  const mine = () => myId === live.id;
+
+  session.on('audio', (a) => {
+    if (!mine()) return;
+    liveTouch();
+    if (!live.playing) {
+      live.playing = true;
+      live.playGen = ++speakGen;
+      live.first = true;
+      listenerCmd({ type: 'pcm-begin', gen: live.playGen });
+      if (!ghost.running) flow.phase = 'reply';
+      liveNotch({ mode: 'reply', heard: live.heard.trim(), text: live.reply.trim() || '…' });
+    }
+    listenerCmd({ type: 'pcm', gen: live.playGen, data: a.data, rate: a.rate, first: live.first });
+    live.first = false;
+  });
+  session.on('output', (t) => {
+    if (!mine()) return;
+    live.reply += t;
+    if (live.playing) liveNotch({ mode: 'reply', heard: live.heard.trim(), text: live.reply.trim() }, true);
+  });
+  session.on('input', (t) => {
+    if (!mine()) return;
+    liveTouch();
+    live.heard += t;
+    live.awaiting = live.awaiting || Date.now();
+    if (!live.playing && flow.phase !== 'confirm') liveNotch({ mode: 'listening', text: `“${live.heard.trim()}”` }, true);
+  });
+  session.on('interrupted', () => {
+    if (!mine()) return;
+    stopLivePlayback();
+    if (live.reply.trim()) log(`Jarvis: ${live.reply.trim()} (cut off)`);
+    live.reply = '';
+    live.heard = '';
+    live.thinkingShown = false;
+    if (!ghost.running && flow.phase !== 'confirm') {
+      flow.phase = 'listening';
+      liveNotch({ mode: 'listening', text: 'Go on…' });
+    }
+  });
+  session.on('tool-call', async (calls) => {
+    if (!mine()) return;
+    live.toolsRunning++;
+    const responses = [];
+    for (const c of calls) {
+      if (c.name === 'end_conversation') {
+        live.endAfterTurn = true;
+        responses.push({ id: c.id, name: c.name, response: { ok: true } });
+        continue;
+      }
+      if (!ghost.running) {
+        flow.phase = 'thinking';
+        liveNotch({ mode: 'thinking', text: toolLabel(c.name, c.args) });
+      }
+      const result = await tools.run(c.name, c.args);
+      responses.push({ id: c.id, name: c.name, response: result });
+      // The ghost takes over the screen: finish this turn, then let it work.
+      if (c.name === 'start_ghost_task' && result && !result.error) live.endAfterTurn = true;
+    }
+    live.toolsRunning--;
+    if (!mine()) return;
+    liveTouch();
+    session.sendToolResponse(responses);
+  });
+  session.on('turn-complete', () => {
+    if (!mine()) return;
+    liveTouch();
+    const heard = live.heard.trim();
+    const reply = live.reply.trim();
+    if (heard) log(`You: ${heard}`);
+    if (reply) log(`Jarvis: ${reply}`);
+    if (heard || reply) {
+      // Keep the text assistant in the loop, so a typed follow-up knows what was said.
+      if (heard) assistant.history.push({ role: 'user', parts: [{ text: `(spoken) ${heard}` }] });
+      if (reply) assistant.history.push({ role: 'model', parts: [{ text: reply }] });
+      assistant.lastAt = Date.now();
+    }
+    if (STOP_WORDS.test(heard)) live.endAfterTurn = true;
+    live.heard = '';
+    live.reply = '';
+    live.awaiting = 0;
+    live.thinkingShown = false;
+    if (live.playing) listenerCmd({ type: 'pcm-end', gen: live.playGen }); // its end arrives as speak-end
+    else onLiveTurnDone();
+  });
+  session.on('go-away', () => {
+    if (mine()) live.endAfterTurn = true;
+  });
+  session.on('close', ({ code, reason }) => {
+    if (!mine()) return;
+    log(`Realtime voice disconnected${reason ? `: ${reason}` : ` (${code})`}.`);
+    endLive();
+  });
+  session.on('error', (e) => mine() && log(e.message));
+
+  session
+    .connect()
+    .then(() => {
+      if (!mine()) return session.close();
+      live.session = session;
+      for (const b of live.buffer) session.sendAudio(b);
+      live.buffer = [];
+      live.bufferBytes = 0;
+      if (greet) session.sendText(`(The user just woke you. Open with this greeting, said naturally, then listen: "${greet}")`);
+      liveTouch();
+    })
+    .catch((e) => {
+      if (!mine()) return;
+      liveInfo.failedAt = Date.now();
+      liveInfo.error = e.message;
+      log(`${e.message} Using the standard voice for now.`);
+      sendListenerConfig();
+      setTimeout(() => sendListenerConfig(), 10 * 60 * 1000 + 1000);
+      pushCenterState();
+      endLive({ idle: false });
+      voiceTurn({ prompt, followUp: true });
+    });
+
+  clearInterval(live.timer);
+  live.timer = setInterval(() => liveTick(myId), 400);
+  return true;
+}
+
+function onLiveAudio(pcm) {
+  if (!live.active) return;
+  const b = Buffer.from(pcm instanceof ArrayBuffer ? new Uint8Array(pcm) : pcm);
+  if (live.session) return live.session.sendAudio(b);
+  // Still connecting: keep up to ~10 s so nothing said in the meantime is lost.
+  live.buffer.push(b);
+  live.bufferBytes += b.length;
+  while (live.bufferBytes > 320000) live.bufferBytes -= live.buffer.shift().length;
+}
+
+function onLiveVoice() {
+  if (!live.active) return;
+  live.lastVoiceAt = Date.now();
+  liveTouch();
+}
+
+function onLivePlaybackEnd() {
+  live.playing = false;
+  live.playGen = 0;
+  liveTouch();
+  onLiveTurnDone();
+}
+
+function onLiveTurnDone() {
+  if (live.endAfterTurn) return endLive();
+  if (ghost.running || flow.phase === 'confirm') return;
+  flow.phase = 'listening';
+  liveNotch({ mode: 'listening', text: 'Anything else?' });
+}
+
+function liveTick(myId) {
+  if (myId !== live.id || !live.active) return;
+  if (live.playing || live.toolsRunning || flow.phase === 'confirm') return liveTouch();
+  const now = Date.now();
+  // They stopped talking and the answer is on its way.
+  if (live.awaiting && !live.thinkingShown && now - live.lastVoiceAt > 700 && !ghost.running) {
+    live.thinkingShown = true;
+    flow.phase = 'thinking';
+    liveNotch({ mode: 'thinking', text: live.heard.trim() ? `“${live.heard.trim()}”` : 'Thinking…' });
+  }
+  if (live.awaiting && now - live.awaiting < 15000) return;
+  if (now - live.lastActivity > (settings.get('wake.followUpSeconds') || 8) * 1000) endLive();
+}
+
+function endLive({ idle = true } = {}) {
+  if (!live.active) return;
+  live.active = false;
+  live.id++;
+  clearInterval(live.timer);
+  listenerCmd({ type: 'live-stop' });
+  if (live.session) live.session.close();
+  live.session = null;
+  live.buffer = [];
+  stopLivePlayback();
+  if (idle && !ghost.running) goIdle();
+}
+
 // ---------- Conversation flow ----------
 const MULTI_STEP = /\b(and|then|after that|afterwards|also|plus|aur|phir|uske baad|aur phir)\b|[.;]\s+\S/i;
 
@@ -353,6 +660,13 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
   if (!getApiKey()) {
     toast('Add your Gemini API key first', 'error');
     showCenter('settings');
+    return;
+  }
+  if (!followUp) noteActiveWindow();
+  if (!already && !bargedIn && liveReady()) {
+    const replyTo = flow.replyTo;
+    flow.replyTo = null;
+    startLive({ chime, prompt, context: replyTo ? notificationReplyContext(replyTo) : '' });
     return;
   }
   clearCollapse();
@@ -413,11 +727,7 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
     res = await assistant.handle('', {
       source: 'voice',
       audio: wav64,
-      context: replyTo
-        ? `The user is answering this ${replyTo.app} notification from "${replyTo.title}": "${String(replyTo.body).slice(0, 300)}". ` +
-          `If they dictate a reply, use start_ghost_task to open ${replyTo.app}, find the chat with ${replyTo.title} and type their reply ` +
-          '(it will ask before sending). If they ask something else, just help.'
-        : '',
+      context: replyTo ? notificationReplyContext(replyTo) : appContext(),
       // Needs the transcript to rule out multi-step requests; it usually lands first, but give it a moment.
       quickOk: async () => {
         if (heard === null) await Promise.race([transcriptP, new Promise((r) => setTimeout(r, 700))]);
@@ -440,7 +750,15 @@ async function voiceTurn({ prompt = 'Listening…', followUp = false, chime, bar
   await deliverReply(res, { heard: heard || '', source: 'voice', turn });
 }
 
-const STOP_WORDS = /^(stop|cancel|never ?mind|nothing|that'?s all|no thanks|bas|kuch nahi|rehne do)[.!]?$/i;
+function notificationReplyContext(n) {
+  return (
+    `The user is answering this ${n.app} notification from "${n.title}": "${String(n.body).slice(0, 300)}". ` +
+    `If they dictate a reply, use start_ghost_task to open ${n.app}, find the chat with ${n.title} and type their reply ` +
+    '(it will ask before sending). If they ask something else, just help.'
+  );
+}
+
+const STOP_WORDS = /^(stop|cancel|never ?mind|nothing|that'?s all|that'?s it|no thanks|bye|goodbye|bas|kuch nahi|rehne do|shukriya bas)[.!]?$/i;
 // "spawn ghost cursor and open notepad" -> straight to the ghost, no chat round trip.
 const GHOST_RE = /^(?:(?:hey|ok|okay|yo)[,\s]+)?(?:jarvis[,\s]+)?(?:please\s+)?(?:spawn|summon|launch|start|bring(?:\s+out)?|send(?:\s+out)?|call|use|get)\s+(?:the\s+|a\s+|my\s+)?ghost(?:\s*cursor)?\b[\s,.:;!-]*(?:(?:and|to|then|for|so)\s+)?(.*)$/i;
 
@@ -465,6 +783,14 @@ async function runCommand(text, source, { logged = false } = {}) {
   const turn = ++flow.turn;
   flow.lastSource = source;
   clearCollapse();
+  if (source === 'typed' && live.active && live.session) {
+    log(`You: ${text}`);
+    live.heard = text;
+    live.awaiting = Date.now();
+    liveTouch();
+    live.session.sendText(text);
+    return { reply: '' };
+  }
   if (source !== 'voice' && flow.phase === 'listening') cancelListen(); // typed while it was listening
   if (!logged) log(`You: ${text}`);
   if (STOP_WORDS.test(text.trim())) {
@@ -493,7 +819,7 @@ async function runCommand(text, source, { logged = false } = {}) {
   notch({ mode: 'thinking', text: source === 'voice' ? `“${text}”` : 'Thinking…' });
   let res;
   try {
-    res = await assistant.handle(text, { source, quickOk: () => !MULTI_STEP.test(text) });
+    res = await assistant.handle(text, { source, context: appContext(), quickOk: () => !MULTI_STEP.test(text) });
   } catch (e) {
     log(`Error: ${e.message}`);
     toast(e.message, 'error', '', 6000);
@@ -586,21 +912,27 @@ async function briefingText() {
 }
 
 /** "Hey Jarvis" followed by a command in the same breath: the listener is already recording it. */
-function onWakeCommand() {
-  if (ghost.running || ['listening', 'thinking', 'confirm'].includes(flow.phase) || !getApiKey()) {
-    listenerCmd({ type: 'cancel-record' });
+function onWakeCommand(isLive = false) {
+  if (ghost.running || live.active || ['listening', 'thinking', 'confirm'].includes(flow.phase) || !getApiKey()) {
+    listenerCmd({ type: isLive ? 'live-stop' : 'cancel-record' });
     if (!getApiKey()) onWake('word');
     return;
   }
   stopSpeaking();
   clearCollapse();
+  noteActiveWindow();
   log('Woke on "Hey Jarvis"');
+  if (isLive) {
+    if (liveReady()) return startLive({ preStreaming: true, prompt: 'Listening…' });
+    listenerCmd({ type: 'live-stop' }); // realtime became unavailable in the meantime
+    return onWake('word');
+  }
   voiceTurn({ already: true, prompt: 'Listening…' });
 }
 
 async function onWake(kind = 'clap') {
   if (kind === 'clap') send(centerWin, 'center:clap', 'double');
-  if (ghost.running || ['listening', 'thinking', 'confirm'].includes(flow.phase)) return;
+  if (ghost.running || live.active || ['listening', 'thinking', 'confirm'].includes(flow.phase)) return;
   if (!getApiKey()) {
     toast(`${kind === 'word' ? 'Heard you' : 'Clap heard'}. Add your Gemini key to start`, 'error', '', 5000);
     showCenter('settings');
@@ -608,9 +940,19 @@ async function onWake(kind = 'clap') {
   }
   stopSpeaking();
   clearCollapse();
+  noteActiveWindow();
   log(kind === 'word' ? 'Woke on "Hey Jarvis"' : 'Woke on double clap');
   const now = new Date();
   const title = greetingFor(now, settings.get('userName') || settings.get('userTitle') || '');
+
+  if (liveReady()) {
+    const greetLine = nextReminderLine() || '';
+    notch({ mode: 'greet', title, sub: `${kind === 'word' ? 'Hey Jarvis' : 'Double clap'} · ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`, temp: '', line: greetLine || 'Go ahead, I\'m listening.' });
+    const spoken = settings.get('wake.spokenGreeting') ? [title, greetLine || "What's up?"].join(' ') : '';
+    startLive({ chime: !spoken, greet: spoken, prompt: `${title} Go ahead…` });
+    quickWeather();
+    return;
+  }
 
   if (!settings.get('wake.spokenGreeting')) {
     // Listen straight away: a chime, the greeting in the notch, and you can talk immediately.
@@ -800,16 +1142,123 @@ const overlay = {
   }
 };
 
-async function captureScreen() {
+async function captureScreen(maxWidth = 1280) {
   const d = screen.getPrimaryDisplay();
   const physW = Math.round(d.size.width * d.scaleFactor);
   const physH = Math.round(d.size.height * d.scaleFactor);
-  const targetW = Math.min(1280, physW);
+  const targetW = Math.min(maxWidth, physW);
   const targetH = Math.round((physH / physW) * targetW);
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: targetW, height: targetH } });
   const src = sources.find((s) => String(s.display_id) === String(d.id)) || sources[0];
   if (!src) throw new Error('Could not capture the screen.');
   return { jpegBase64: src.thumbnail.toJPEG(70).toString('base64'), bounds: d.bounds, scaleFactor: d.scaleFactor };
+}
+
+// ---------- What the user is looking at ----------
+let lastWin = null; // the last window of another app the user was in: { app, title, at }
+const isOwnWindow = (w) => !w || w.pid === process.pid || /^(jarvis|electron)$/i.test(w.app);
+const TERMINAL_RE = /\b(terminal|powershell|pwsh|cmd|command prompt|conhost|windowsterminal|wt|iterm2?|konsole|alacritty|kitty|wezterm|xterm|tilix|warp|hyper)\b/i;
+
+/** Remember the window the user is in (ignores Jarvis's own windows). */
+async function noteActiveWindow() {
+  const w = await platform.activeWindow();
+  if (w && !isOwnWindow(w)) lastWin = { ...w, at: Date.now() };
+  return lastWin;
+}
+
+/** A short note for the model about the app in front of the user. */
+function appContext() {
+  if (!lastWin || Date.now() - lastWin.at > 10 * 60 * 1000 || !(lastWin.app || lastWin.title)) return '';
+  const t = String(lastWin.title || '').slice(0, 120);
+  return `The user is in ${lastWin.app || 'an app'}${t ? ` ("${t}")` : ''}.`;
+}
+
+/** Give focus back to the user's app if the notch has it (copy/paste must reach their window). */
+async function unfocusJarvis() {
+  if (notchWin && !notchWin.isDestroyed() && notchWin.isFocused()) {
+    setNotchFocusable(false);
+    if (IS_MAC) app.hide();
+    await new Promise((r) => setTimeout(r, 220));
+  }
+}
+
+function saveClipboard() {
+  const img = clipboard.readImage();
+  return { text: clipboard.readText(), html: clipboard.readHTML(), image: img && !img.isEmpty() ? img : null };
+}
+
+function restoreClipboard(c) {
+  const out = {};
+  if (c.text) out.text = c.text;
+  if (c.html) out.html = c.html;
+  if (c.image) out.image = c.image;
+  if (Object.keys(out).length) clipboard.write(out);
+  else clipboard.clear();
+}
+
+async function readSelection() {
+  await unfocusJarvis();
+  const w = (await noteActiveWindow()) || {};
+  if (TERMINAL_RE.test(`${w.app} ${w.title}`)) {
+    return { error: 'Can\'t grab a selection from a terminal (Ctrl+C would stop what is running). Copy it yourself and ask me to read the clipboard.' };
+  }
+  const saved = saveClipboard();
+  const marker = `jarvis-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  clipboard.writeText(marker);
+  let text = null;
+  try {
+    await platform.input.keys('cmd+c');
+    for (let i = 0; i < 16 && text === null; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      const t = clipboard.readText();
+      if (t !== marker) text = t;
+    }
+  } finally {
+    restoreClipboard(saved);
+  }
+  if (!text || !text.trim()) return { selected: '', note: 'Nothing is selected. Ask the user to highlight the text, or use look_at_screen.', app: w.app };
+  return { selected: text.length > 8000 ? `${text.slice(0, 8000)}…` : text, app: w.app, window: w.title };
+}
+
+async function writeIntoApp(text) {
+  await unfocusJarvis();
+  const w = (await noteActiveWindow()) || {};
+  if (TERMINAL_RE.test(`${w.app} ${w.title}`)) {
+    clipboard.writeText(text);
+    return { written: false, copied: true, note: "That's a terminal, so I didn't paste into it. It's on the clipboard." };
+  }
+  const saved = saveClipboard();
+  clipboard.writeText(text);
+  await platform.input.keys('cmd+v');
+  // Let the app read the clipboard before putting the user's own content back.
+  await new Promise((r) => setTimeout(r, 450));
+  restoreClipboard(saved);
+  log(`Wrote into ${w.app || 'the app'}: ${text.slice(0, 60)}${text.length > 60 ? '…' : ''}`);
+  return { written: true, app: w.app };
+}
+
+async function lookAtScreen(question) {
+  const [shot, w] = await Promise.all([captureScreen(1920), noteActiveWindow()]);
+  const where = w && (w.app || w.title) ? `The user is in ${w.app || 'an app'}${w.title ? ` ("${w.title}")` : ''}.\n` : '';
+  const res = await gemini.generate({
+    model: settings.get('chatModel'),
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType: 'image/jpeg', data: shot.jpegBase64 } },
+          {
+            text:
+              `${where}This is a screenshot of the user's screen. ${question}\n\n` +
+              'Answer in plain text for another assistant that cannot see the screen. Quote exactly any text that matters ' +
+              '(a message, email, error, question, code), up to about 300 words. Ignore the small Jarvis pill at the top centre.'
+          }
+        ]
+      }
+    ],
+    thinkingLevel: 'low'
+  });
+  return { app: w ? w.app : undefined, window: w ? w.title : undefined, answer: res.text || 'Could not make it out.' };
 }
 
 /** Clickable elements of the active window, mapped onto the screenshot's 0-1000 grid (Windows only). */
@@ -962,6 +1411,7 @@ function sendListenerConfig() {
       wordSensitivity: settings.get('wake.wordSensitivity'),
       followUpSeconds: settings.get('wake.followUpSeconds'),
       bargeIn: settings.get('wake.bargeIn') !== false,
+      live: liveReady(),
       voice: settings.get('voice')
     }
   });
@@ -1058,7 +1508,8 @@ function registerHotkey() {
   const accel = settings.get('wake.hotkey') || DEFAULT_SETTINGS.wake.hotkey;
   try {
     const ok = globalShortcut.register(accel, () => {
-      if (flow.phase === 'listening') cancelListen();
+      if (live.active) endLive();
+      else if (flow.phase === 'listening') cancelListen();
       else voiceTurn();
     });
     if (!ok) log(`Hotkey ${accel} is taken by another app`);
@@ -1089,6 +1540,13 @@ function applySettings() {
   rebuildTray();
   const wantNotifs = settings.get('notifications.mirror') !== false && settings.get('skills.notifications') !== false;
   if (wantNotifs !== !!notifier) startNotifications();
+  if (settings.get('voice.live') === false && live.active) endLive();
+  const lm = settings.get('liveModel') || 'auto';
+  if (lm !== applySettings.liveModel) {
+    applySettings.liveModel = lm;
+    liveInfo.failedAt = 0;
+    refreshLiveModel();
+  }
   pushLive();
   pushCenterState();
 }
@@ -1110,6 +1568,15 @@ function centerState() {
     defaultStyle: STYLE_HINT,
     ttsModel: tts.model || '',
     wakeStatus,
+    liveStatus: !getApiKey()
+      ? ''
+      : liveInfo.model
+        ? Date.now() - liveInfo.failedAt < 10 * 60 * 1000
+          ? `Not working right now (${liveInfo.error}). Using the standard voice for a bit.`
+          : `On · ${liveInfo.model}`
+        : liveInfo.checking
+          ? 'Checking…'
+          : liveInfo.error || 'Checking…',
     notificationStatus: notifier ? notifier.status : 'off',
     notifications: notificationList().slice(0, 12).map(({ app, title, body, at }) => ({ app, title, body, at })),
     lessons: data.get('ghostLessons') || [],
@@ -1126,6 +1593,7 @@ function wireIpc() {
     switch (ev.type) {
       case 'audio-ready':
         micReady = true;
+        sendListenerConfig();
         send(notchWin, 'notch:config', notchConfig());
         break;
       case 'error':
@@ -1143,7 +1611,13 @@ function wireIpc() {
         onWake('word');
         break;
       case 'wake-command':
-        onWakeCommand();
+        onWakeCommand(!!ev.live);
+        break;
+      case 'live-audio':
+        onLiveAudio(ev.pcm);
+        break;
+      case 'live-voice':
+        onLiveVoice();
         break;
       case 'wake-heard':
         send(centerWin, 'center:clap', 'word');
@@ -1185,6 +1659,10 @@ function wireIpc() {
         if (speakSafety) speakSafety.arm(3000 + (speakSafety.len * 85) / Math.max(0.5, settings.get('voice.rate') || 1));
         break;
       case 'speak-end':
+        if (live.playing && ev.gen === live.playGen) {
+          onLivePlaybackEnd();
+          break;
+        }
         if (ev.gen !== undefined && ev.gen !== speakGen) break; // the end of a voice we already moved past
         if (speakResolve) {
           const r = speakResolve;
@@ -1225,6 +1703,7 @@ function wireIpc() {
         break;
       case 'dismiss':
         if (flow.phase === 'confirm' && flow.confirmPending) return flow.confirmPending(false, 'dismissed');
+        if (live.active) return endLive();
         stopSpeaking();
         cancelListen();
         if (ghost.running) return;
@@ -1314,6 +1793,8 @@ function wireIpc() {
       const models = await test.listModels();
       setApiKey(k);
       applySettings();
+      liveInfo.failedAt = 0;
+      refreshLiveModel();
       log('Gemini API key saved');
       return { ok: true, models, state: centerState() };
     } catch (e) {
@@ -1400,6 +1881,9 @@ app.whenReady().then(async () => {
     scheduler,
     runRoutine: (name) => runRoutine(name, { fromModel: true }),
     startGhost: (task) => startGhost(task),
+    lookAtScreen: (q) => lookAtScreen(q),
+    readSelection: () => readSelection(),
+    writeText: (t) => writeIntoApp(t),
     recentNotifications: () => notificationList(),
     notificationStatus: () => (notifier ? (notifier.status === 'watching' ? 'Nothing new yet.' : notifier.status) : 'Notifications in the notch are turned off.'),
     onSettingsChanged: () => {
@@ -1455,6 +1939,8 @@ app.whenReady().then(async () => {
   // Build the ghost overlay now (hidden) so spawning the ghost is instant.
   setTimeout(() => ensureOverlay(), 1500);
   setTimeout(() => !notifier && startNotifications(), 2000);
+  applySettings.liveModel = settings.get('liveModel') || 'auto';
+  setTimeout(() => refreshLiveModel(), 1200);
   setInterval(() => pushLive(), 4000);
   // Warm the slow first-time lookups so the first command is as quick as the rest.
   setTimeout(() => {
@@ -1494,7 +1980,11 @@ function toolLabel(name, args = {}) {
     start_ghost_task: 'Spawning ghost cursor',
     find_files: 'Searching files',
     system_status: 'Checking system',
-    take_screenshot: 'Taking screenshot'
+    take_screenshot: 'Taking screenshot',
+    look_at_screen: 'Looking at your screen',
+    get_selected_text: 'Reading your selection',
+    write_text: 'Writing it in',
+    recent_notifications: 'Checking notifications'
   };
   return map[name] || 'Working…';
 }

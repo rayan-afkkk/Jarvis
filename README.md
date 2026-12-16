@@ -9,6 +9,8 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 | | |
 |---|---|
 | **"Hey Jarvis"** | The wake word is detected on your laptop (nothing is sent anywhere until it hears it). Say it alone and Jarvis greets you and listens, or say it with the command in one breath: "Hey Jarvis, open Spotify". Double clap is still there as an option (typing on the keyboard is ignored). |
+| **Realtime conversation** | Talks with you live, like a phone call: your voice streams to Gemini's native-audio model and the answer starts in a fraction of a second. Cut in any time and it stops and listens. It still uses all its tools mid-conversation, and hangs up by itself when you go quiet. Falls back to the standard voice if your key has no realtime model. |
+| **Sees your screen** | "What's this error?", "summarize this page", "what did James say in this email?": Jarvis looks at your screen and knows which app you're in. Highlight text and say "rewrite this more politely" or "translate this to Urdu", and it writes the result straight back into your app. It never sends anything itself. |
 | **Notifications in the notch** | WhatsApp, Mail, Teams, Slack and browser notifications drop into the notch with the app icon and a countdown. **Reply** by voice, have Jarvis **read** them out, or ask "what did I miss?". Do-not-disturb collects them quietly. |
 | **The notch** | A small floating island at the top of the screen (on a Mac it hangs from the edge like a real notch). It stretches for quick status and springs open into a card when you tap it, wake it, or Jarvis needs you. While idle it shows a running timer and a dot for unread notifications. You can type commands into it too. |
 | **Ghost cursor** | Looks at your screen, plans, and clicks/types/scrolls to finish multi-step tasks in any app or site. It glides to each target and can chain several actions per step. On Windows it also reads the app's buttons and fields (UI Automation) so it clicks exactly. Press **Esc**, hit stop, or grab your mouse to take over. It always asks before sending, buying, deleting or posting. |
@@ -57,6 +59,8 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 | "Run study mode" | Runs that routine |
 | "Spawn ghost cursor and make a Word doc with 3 tips for exam prep" | The ghost does it on screen |
 | "What did James say?" / "what did I miss?" | Reads your recent notifications |
+| "What's this?" / "explain this error" | Looks at your screen and answers |
+| (select text) "Fix the grammar in this" | Rewrites it in place |
 | "Turn on do not disturb" | Notifications are collected quietly |
 | "Stop" / "never mind" | Cancels and goes quiet |
 
@@ -71,7 +75,9 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 ### Privacy
 
 - The wake word and clap detection run fully on your laptop. Audio is only recorded **after** you wake Jarvis, and that clip is sent to Gemini to understand what you said.
-- Screenshots are taken and sent to Gemini **only while the ghost cursor is working**.
+- Screenshots are sent to Gemini **only** while the ghost cursor is working, or when you ask about your screen.
+- In a realtime conversation the mic streams to Gemini **only after you wake Jarvis**, and stops when the conversation ends (when you go quiet, say "bye", or press the hotkey).
+- Reading a selection briefly uses the clipboard (Ctrl/⌘+C) and puts your own clipboard back right after.
 - Notifications are read on your laptop and only shown in the notch. Their text goes to Gemini only when you ask about them or reply.
 - Your API key is stored encrypted using your OS keychain (`safeStorage`). Settings, memories, reminders and the activity log live in your user data folder.
 
@@ -106,6 +112,7 @@ src/
   main/                 Electron main process
     main.js             windows, tray, hotkey, the clap → greet → listen → think → speak flow
     assistant.js        Gemini chat with function calling (keeps thought signatures intact)
+    live.js             realtime voice: one Gemini Live WebSocket session per conversation
     tools.js            every action Jarvis can take, as Gemini function declarations
     ghost.js            ghost cursor: screenshot (+ UI elements) → Gemini picks actions → glide + do them; learns tips
     tts.js              natural voice: Gemini TTS, model auto-discovery, sentence pipelining, cache
