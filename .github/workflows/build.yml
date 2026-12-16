@@ -64,6 +64,7 @@ jobs:
           name: jarvis-${{ runner.os }}
           path: ${{ matrix.files }}
           if-no-files-found: error
+          retention-days: 3 # installers are big; old builds clean themselves up
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
