@@ -70,7 +70,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then REL="$GITHUB_REF_NAME"; TITLE="Jarvis $GITHUB_REF_NAME"; else REL=latest; TITLE="Jarvis (latest build)"; fi
-          NOTES="Built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Windows: Jarvis-Setup-*.exe · Mac: *.dmg · Linux: *.AppImage"
+          NOTES="Built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Windows: Jarvis-Setup.exe · Mac: Jarvis-Mac-arm64.dmg (Apple silicon) or Jarvis-Mac-x64.dmg (Intel) · Linux: Jarvis-Linux.AppImage"
           for i in 1 2 3 4 5; do
             gh release view "$REL" >/dev/null 2>&1 && break
             gh release create "$REL" --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA" $([[ $REL == latest ]] && echo --prerelease) && break

@@ -1,5 +1,15 @@
 # Jarvis
 
+<p align="center">
+  <a href="https://github.com/rayan-afkkk/Jarvis/releases/download/latest/Jarvis-Setup.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-Jarvis--Setup.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Jarvis for Windows" height="56"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/rayan-afkkk/Jarvis/releases/download/latest/Jarvis-Mac-arm64.dmg"><img src="https://img.shields.io/badge/Mac-Apple%20silicon-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac (Apple silicon)"></a>
+  <a href="https://github.com/rayan-afkkk/Jarvis/releases/download/latest/Jarvis-Mac-x64.dmg"><img src="https://img.shields.io/badge/Mac-Intel-444444?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac (Intel)"></a>
+  <a href="https://github.com/rayan-afkkk/Jarvis/releases/download/latest/Jarvis-Linux.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-E95420?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux"></a>
+</p>
+<p align="center"><sub>Always the newest build · <a href="https://github.com/rayan-afkkk/Jarvis/releases/tag/latest">all downloads</a></sub></p>
+
 An always-on desktop assistant for your laptop. Say **"Hey Jarvis"** and it greets you from a small notch at the top of your screen. Talk to it, and when there's real work to do, say **"spawn ghost cursor and…"**: a glowing ghost cursor takes over the mouse and keyboard and does the task for you.
 
 Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
@@ -25,9 +35,9 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 ## Install
 
 1. Go to the repo's **Releases** page → **Jarvis (latest build)** (every push updates it) and download:
-   - Windows: `Jarvis-Setup-x.y.z.exe`
-   - Mac: `Jarvis-x.y.z-arm64.dmg` (Apple silicon) or `-x64.dmg` (Intel)
-   - Linux: `Jarvis-x.y.z.AppImage`
+   - Windows: `Jarvis-Setup.exe`
+   - Mac: `Jarvis-Mac-arm64.dmg` (Apple silicon) or `Jarvis-Mac-x64.dmg` (Intel)
+   - Linux: `Jarvis-Linux.AppImage`
 2. Get a Gemini API key at [aistudio.google.com](https://aistudio.google.com) → **Get API key**.
 3. Open Jarvis. The Command Center opens on **Settings**: paste the key and press **Save**. Jarvis checks it and loads your available models.
 4. Set your **home city** (for weather) and what Jarvis should **call you**.

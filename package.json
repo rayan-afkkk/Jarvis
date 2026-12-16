@@ -48,7 +48,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Jarvis-Setup-${version}.${ext}"
+      "artifactName": "Jarvis-Setup.${ext}"
     },
     "mac": {
       "target": [
@@ -62,12 +62,12 @@
       ],
       "icon": "build/icon.png",
       "category": "public.app-category.productivity",
-      "artifactName": "Jarvis-${version}-${arch}.${ext}",
+      "artifactName": "Jarvis-Mac-${arch}.${ext}",
       "hardenedRuntime": true,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Jarvis listens for your double clap and your voice commands.",
+        "NSMicrophoneUsageDescription": "Jarvis listens for \"Hey Jarvis\" and your voice commands.",
         "NSAppleEventsUsageDescription": "Jarvis controls apps when you ask it to.",
         "LSUIElement": true
       }
@@ -78,7 +78,7 @@
       ],
       "icon": "build/icon.png",
       "category": "Utility",
-      "artifactName": "Jarvis-${version}.${ext}"
+      "artifactName": "Jarvis-Linux.${ext}"
     }
   }
 }
