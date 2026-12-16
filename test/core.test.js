@@ -530,4 +530,7 @@ test('screen tools go through the app: look, read the selection, write into the 
   assert.deepStrictEqual(pointed, ['Where is share?']);
   assert.ok(t2.enabledDeclarations().some((d) => d.name === 'point_out'));
   assert.strictEqual(quickReply('point_out', {}, { found: true }), null);
+  const t3 = makeTools({ updateJarvis: async () => ({ upToDate: true, version: '0.2.40' }) }).tools;
+  assert.deepStrictEqual(await t3.run('update_jarvis'), { upToDate: true, version: '0.2.40' });
+  assert.ok(t3.enabledDeclarations().some((d) => d.name === 'update_jarvis'));
 });

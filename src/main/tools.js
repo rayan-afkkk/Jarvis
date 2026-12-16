@@ -30,6 +30,11 @@ const DECLARATIONS = {
     { name: 'system_status', description: 'Battery, memory, CPU load, uptime and current time of this laptop.', parameters: obj({}) },
     { name: 'lock_screen', description: 'Lock the laptop screen.', parameters: obj({}) },
     { name: 'take_screenshot', description: 'Save a screenshot of the whole screen to the Pictures folder.', parameters: obj({}) },
+    {
+      name: 'update_jarvis',
+      description: 'Check for a new version of Jarvis and install it (Jarvis restarts). Use when the user says "update yourself", "check for updates" or asks which version is running.',
+      parameters: obj({})
+    },
     { name: 'clipboard', description: 'Read the clipboard text, or put text on the clipboard.', parameters: obj({ action: S('read or write', { enum: ['read', 'write'] }), text: S('Text to copy, for write') }, ['action']) }
   ],
   weather: [
@@ -271,6 +276,10 @@ function createTools(ctx) {
         uptimeHours: +(os.uptime() / 3600).toFixed(1),
         platform: `${os.type()} ${os.release()}`
       };
+    },
+    async update_jarvis() {
+      if (!ctx.updateJarvis) return { error: 'Updates are not available here.' };
+      return ctx.updateJarvis();
     },
     async lock_screen() {
       await platform.system.lock();

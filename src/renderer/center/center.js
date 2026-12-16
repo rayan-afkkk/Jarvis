@@ -57,6 +57,30 @@
     return m < 60 ? `${m} m` : `${Math.floor(m / 60)} h ${m % 60} m`;
   }
 
+  function renderUpdate(u) {
+    const btn = $('updateInstall');
+    btn.hidden = true;
+    $('updateCheck').hidden = false;
+    if (!u) return;
+    const since = u.checkedAt ? ` · checked ${new Date(u.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    const text = {
+      disabled: u.mode === 'dev' ? 'Development copy: updates come from the source code' : "This install can't update itself. Get new versions from Releases",
+      idle: `v${u.current}`,
+      checking: 'Checking for updates…',
+      latest: `You're on the latest version (v${u.current})${since}`,
+      downloading: `Downloading v${u.version}… ${u.percent || 0}%`,
+      ready: `v${u.version} is downloaded and ready`,
+      available: `v${u.version} is out (you have v${u.current})`,
+      error: `Couldn't check: ${u.error}${since}`
+    }[u.status];
+    $('updateStatus').textContent = text || `v${u.current}`;
+    if (u.status === 'ready' || u.status === 'available') {
+      btn.hidden = false;
+      btn.textContent = u.status === 'ready' ? 'Restart to update' : 'Download';
+    }
+    if (u.status === 'disabled') $('updateCheck').hidden = true;
+  }
+
   function render(state) {
     S = state;
     document.documentElement.style.setProperty('--accent', get('accent'));
@@ -72,6 +96,7 @@
     $('wsensVal').textContent = `${$('wsens').value}%`;
     if (S.wakeStatus && S.wakeStatus !== 'ready' && S.wakeStatus !== 'loading') $('wordStatus').textContent = `Not available: ${S.wakeStatus.replace(/^unavailable: /, '')}`;
 
+    renderUpdate(S.update);
     $('liveStatus').textContent = !get('voice.live')
       ? 'Off. Uses record, think, then speak'
       : S.liveStatus
@@ -377,6 +402,11 @@
     else fillModels(res.models);
   });
 
+  $('updateCheck').addEventListener('click', () => {
+    $('updateStatus').textContent = 'Checking for updates…';
+    api.invoke('center:update-check').then(render);
+  });
+  $('updateInstall').addEventListener('click', () => api.invoke('center:update-install').then(render));
   api.invoke('center:get-state').then((st) => {
     render(st);
     goto(st.hasKey ? 'home' : 'settings');

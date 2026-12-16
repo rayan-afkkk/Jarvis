@@ -79,6 +79,15 @@
       "icon": "build/icon.png",
       "category": "Utility",
       "artifactName": "Jarvis-Linux.${ext}"
-    }
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/rayan-afkkk/Jarvis/releases/download/latest"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   }
 }

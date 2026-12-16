@@ -211,6 +211,12 @@
           <div class="toggle-row"><div class="col grow"><span class="t">Ghost learns from runs</span><span class="muted small">Saves a short tip after each task</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Ghost learns" data-setting="ghostLearn"></button></div>
           <div class="col"><span class="small muted">Accent colour</span><div class="row" id="accents"></div></div>
         </section>
+
+        <section class="card">
+          <span class="lbl">Updates</span>
+          <div class="toggle-row"><div class="col grow"><span class="t">Update automatically</span><span class="muted small">Downloads new versions quietly and installs them while you're away</span></div><button class="switch" role="switch" aria-checked="false" aria-label="Update automatically" data-setting="autoUpdate"></button></div>
+          <div class="row"><span id="updateStatus" class="small muted grow">You're on the latest version</span><button class="btn" id="updateCheck">Check now</button><button class="btn primary" id="updateInstall" hidden>Restart to update</button></div>
+        </section>
       </div>
     </section>
   </main>

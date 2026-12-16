@@ -1,7 +1,7 @@
 'use strict';
 const {
   app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, screen, session, shell, clipboard,
-  desktopCapturer, safeStorage, systemPreferences, Notification, nativeImage
+  desktopCapturer, safeStorage, systemPreferences, Notification, nativeImage, powerMonitor
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -15,6 +15,7 @@ const { NotificationWatcher } = require('./notifications');
 const { GhostAgent } = require('./ghost');
 const { LiveSession, pickLiveModel } = require('./live');
 const pointer = require('./pointer');
+const { Updater } = require('./updater');
 const { Tts, chunkText, GEMINI_VOICES, STYLE_HINT } = require('./tts');
 const weather = require('./weather');
 const platform = require('./platform');
@@ -55,6 +56,7 @@ let centerWin = null;
 let quitting = false;
 let micReady = false;
 let voices = [];
+let updater = null;
 const startedAt = Date.now();
 
 const flow = {
@@ -1078,6 +1080,60 @@ async function runRoutine(name, { fromModel = false } = {}) {
   return { ran: match.name, results, sayToUser: said.join(' ') || undefined };
 }
 
+// ---------- Over-the-air updates ----------
+const jarvisBusy = () => flow.phase !== 'idle' || live.active || (ghost && ghost.running) || overlay.highlighting || !!speakResolve;
+
+/** Show an update note in the notch once Jarvis isn't in the middle of something. */
+function announceUpdate(text, meta, tries = 0) {
+  if (jarvisBusy()) {
+    if (tries < 20) setTimeout(() => announceUpdate(text, meta, tries + 1), 30000);
+    return;
+  }
+  toast(text, 'ok', meta, 6000);
+}
+
+function startUpdater() {
+  updater = new Updater({
+    app,
+    log,
+    enabled: () => settings.get('autoUpdate') !== false,
+    // Restart into a downloaded update only while Jarvis is idle and the user has been away for 10+ minutes.
+    canRestart: () => settings.get('autoUpdate') !== false && !jarvisBusy() && powerMonitor.getSystemIdleTime() >= 600,
+    openExternal: (u) => shell.openExternal(u),
+    beforeRestart: () => {
+      quitting = true;
+      stopSpeaking();
+    }
+  });
+  updater.on('state', () => pushCenterState());
+  updater.on('ready', (v) => {
+    announceUpdate(`Update ${v} is ready`, 'Installs when you step away, or say “update yourself”');
+    if (rebuildTray) rebuildTray();
+  });
+  updater.on('available', (v) => announceUpdate(`Jarvis ${v} is out`, 'Say “update yourself” to download it'));
+  updater.start();
+}
+
+/** Voice/typed "update yourself": install a ready update, or check for one. */
+async function updateJarvis() {
+  if (!updater) return { error: 'Updates are not set up yet.' };
+  let st = updater.status();
+  if (st.mode === 'dev') return { note: 'This is a development copy, so it updates from the source code, not over the air.' };
+  if (st.mode === 'none') return { note: 'This install can\'t update itself. Download the newest version from the Releases page.' };
+  if (st.status !== 'ready' && st.status !== 'downloading') st = await updater.check();
+  if (st.mode === 'notify' && st.status === 'available') {
+    updater.install();
+    return { newVersion: st.version, current: st.current, note: 'Opened the download for the new version. The user installs it like the first time.' };
+  }
+  if (st.status === 'ready') {
+    setTimeout(() => updater.install(false), 3500); // let the reply finish first
+    return { restarting: true, newVersion: st.version, note: 'Jarvis restarts into the new version in a few seconds.' };
+  }
+  if (st.status === 'downloading') return { downloading: true, newVersion: st.version, percent: st.percent, note: 'It installs when the download finishes and the user is away, or when they ask again.' };
+  if (st.status === 'error') return { error: `Could not check for updates: ${st.error}` };
+  return { upToDate: true, version: st.current };
+}
+
 // ---------- Ghost ----------
 function ensureOverlay() {
   const d = screen.getPrimaryDisplay();
@@ -1559,6 +1615,7 @@ function createTray() {
           }
         },
         { type: 'separator' },
+        ...(updater && updater.state.status === 'ready' ? [{ label: `Restart to update (${updater.state.version})`, click: () => updater.install(false) }] : []),
         { label: 'Shut down Jarvis', click: () => app.quit() }
       ])
     );
@@ -1650,6 +1707,7 @@ function centerState() {
     lessons: data.get('ghostLessons') || [],
     uptimeMs: Date.now() - startedAt,
     version: app.getVersion(),
+    update: updater ? updater.status() : null,
     platform: process.platform,
     platformName: { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[process.platform]
   };
@@ -1906,6 +1964,14 @@ function wireIpc() {
   });
   ipcMain.on('center:meter', (_e, on) => listenerCmd({ type: 'meter', on: !!on }));
   ipcMain.on('center:quit', () => app.quit());
+  ipcMain.handle('center:update-check', async () => {
+    if (updater) await updater.check();
+    return centerState();
+  });
+  ipcMain.handle('center:update-install', () => {
+    if (updater) updater.install(false);
+    return centerState();
+  });
 }
 
 // ---------- Startup ----------
@@ -1955,6 +2021,7 @@ app.whenReady().then(async () => {
     readSelection: () => readSelection(),
     writeText: (t) => writeIntoApp(t),
     recentNotifications: () => notificationList(),
+    updateJarvis: () => updateJarvis(),
     notificationStatus: () => (notifier ? (notifier.status === 'watching' ? 'Nothing new yet.' : notifier.status) : 'Notifications in the notch are turned off.'),
     onSettingsChanged: () => {
       pushLive();
@@ -2020,6 +2087,7 @@ app.whenReady().then(async () => {
   rebuildTray = createTray();
   applySettings();
   scheduler.start();
+  startUpdater();
   screen.on('display-metrics-changed', placeNotch);
   screen.on('display-added', placeNotch);
   screen.on('display-removed', placeNotch);
@@ -2055,7 +2123,8 @@ function toolLabel(name, args = {}) {
     point_out: 'Finding it on your screen',
     get_selected_text: 'Reading your selection',
     write_text: 'Writing it in',
-    recent_notifications: 'Checking notifications'
+    recent_notifications: 'Checking notifications',
+    update_jarvis: 'Checking for updates'
   };
   return map[name] || 'Working…';
 }

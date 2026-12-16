@@ -22,6 +22,7 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 | **Realtime conversation** | Talks with you live, like a phone call: your voice streams to Gemini's native-audio model and the answer starts in a fraction of a second. Cut in any time and it stops and listens. It still uses all its tools mid-conversation, and hangs up by itself when you go quiet. Falls back to the standard voice if your key has no realtime model. |
 | **Sees your screen** | "What's this error?", "summarize this page", "what did James say in this email?": Jarvis looks at your screen and knows which app you're in. Highlight text and say "rewrite this more politely" or "translate this to Urdu", and it writes the result straight back into your app. It never sends anything itself. |
 | **Shows you where things are** | "Where's the export button?", "how do I add a filter here?", "what does this icon do?": Jarvis dims the screen, puts a glowing numbered box around the right buttons (in order, for how-to questions) with a short note next to each, and explains it out loud. The boxes fade after a few seconds. On Windows it snaps the boxes onto the real controls. |
+| **Updates itself** | Every new build reaches you over the air. On Windows and Linux Jarvis downloads it quietly and installs it while you're away from the laptop (or say "update yourself", or press *Restart to update* in the Command Center). On Mac it tells you a new version is out and opens the download. Turn it off in *Settings → Updates*. |
 | **Notifications in the notch** | WhatsApp, Mail, Teams, Slack and browser notifications drop into the notch with the app icon and a countdown. **Reply** by voice, have Jarvis **read** them out, or ask "what did I miss?". Do-not-disturb collects them quietly. |
 | **The notch** | A small floating island at the top of the screen (on a Mac it hangs from the edge like a real notch). It stretches for quick status and springs open into a card when you tap it, wake it, or Jarvis needs you. While idle it shows a running timer and a dot for unread notifications. You can type commands into it too. |
 | **Ghost cursor** | Looks at your screen, plans, and clicks/types/scrolls to finish multi-step tasks in any app or site. It glides to each target and can chain several actions per step. On Windows it also reads the app's buttons and fields (UI Automation) so it clicks exactly. Press **Esc**, hit stop, or grab your mouse to take over. It always asks before sending, buying, deleting or posting. |
@@ -47,6 +48,10 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 > **Unsigned builds.** The installers aren't code-signed (that costs money), so:
 > - **Windows** SmartScreen may say "Windows protected your PC" → *More info* → *Run anyway*.
 > - **macOS** may say the app "is damaged" or "can't be opened". Drag it to Applications, then run `xattr -cr /Applications/Jarvis.app` in Terminal once.
+
+### Updates
+
+You only download Jarvis by hand once. After that it checks this repo's **latest** release every few hours, and each new build installs itself (Windows and Linux AppImage) while you're away from the computer. Macs get a "new version is out" note in the notch instead, because unsigned Mac apps can't replace themselves.
 
 ### Permissions
 
@@ -125,6 +130,7 @@ src/
     main.js             windows, tray, hotkey, the clap → greet → listen → think → speak flow
     assistant.js        Gemini chat with function calling (keeps thought signatures intact)
     live.js             realtime voice: one Gemini Live WebSocket session per conversation
+    updater.js          over-the-air updates from the repo's latest release
     pointer.js          "where is X?": finds things on a screenshot and turns them into highlight boxes
     tools.js            every action Jarvis can take, as Gemini function declarations
     ghost.js            ghost cursor: screenshot (+ UI elements) → Gemini picks actions → glide + do them; learns tips

@@ -35,13 +35,16 @@ jobs:
         include:
           - os: windows-latest
             target: --win
-            files: dist/*.exe
+            files: dist/*.exe dist/*.exe.blockmap
+            feed: dist/latest.yml
           - os: macos-latest
             target: --mac
-            files: dist/*.dmg
+            files: dist/*.dmg dist/*.dmg.blockmap
+            feed: dist/latest-mac.yml
           - os: ubuntu-latest
             target: --linux
             files: dist/*.AppImage
+            feed: dist/latest-linux.yml
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write # to upload the installers to Releases
@@ -55,6 +58,13 @@ jobs:
       - name: Check the Windows input/UI Automation helper
         if: runner.os == 'Windows'
         run: node scripts/check-win-helper.js
+      # Every build gets a higher version so installed copies see it as an update (v* tags use the tag's version).
+      - name: Set the version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="0.2.${GITHUB_RUN_NUMBER}"; fi
+          npm version "$V" --no-git-tag-version --allow-same-version
+          echo "Building version $V"
       - name: Package
         shell: bash
         run: npx electron-builder ${{ matrix.target }} --publish never -c.mac.identity=null
@@ -70,14 +80,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then REL="$GITHUB_REF_NAME"; TITLE="Jarvis $GITHUB_REF_NAME"; else REL=latest; TITLE="Jarvis (latest build)"; fi
-          NOTES="Built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Windows: Jarvis-Setup.exe · Mac: Jarvis-Mac-arm64.dmg (Apple silicon) or Jarvis-Mac-x64.dmg (Intel) · Linux: Jarvis-Linux.AppImage"
+          NOTES="Version $(node -p "require('./package.json').version"), built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Windows: Jarvis-Setup.exe · Mac: Jarvis-Mac-arm64.dmg (Apple silicon) or Jarvis-Mac-x64.dmg (Intel) · Linux: Jarvis-Linux.AppImage"
           for i in 1 2 3 4 5; do
             gh release view "$REL" >/dev/null 2>&1 && break
             gh release create "$REL" --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA" $([[ $REL == latest ]] && echo --prerelease) && break
             sleep $((i * 5))
           done
           gh release edit "$REL" --notes "$NOTES"
-          gh release upload "$REL" ${{ matrix.files }} --clobber
+          shopt -s nullglob
+          files=( ${{ matrix.files }} )
+          gh release upload "$REL" "${files[@]}" --clobber
+          # The update feed goes up last, so installed copies never see a version whose installer isn't there yet.
+          feed=( ${{ matrix.feed }} )
+          if (( ${#feed[@]} )); then gh release upload "$REL" "${feed[@]}" --clobber; fi
           # Older builds had the version in the file name; drop those so only the fixed names remain.
           if [[ $REL == latest ]]; then
             # (another platform's job may already have removed them: finding nothing is fine)
