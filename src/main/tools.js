@@ -65,6 +65,15 @@ const DECLARATIONS = {
       parameters: obj({ question: S('What to find out, e.g. "What does the email from James say?"') }, ['question'])
     },
     {
+      name: 'point_out',
+      description:
+        'Find something on the user\'s screen and highlight it for them with glowing numbered boxes, then explain it. Use it when they ask ' +
+        'where something is ("where is the export button", "show me the settings"), what a control does ("what does this icon do"), or how ' +
+        'to do something in the app in front of them ("how do I add a filter here") — the steps get highlighted in order. ' +
+        'Say where to look and how it works in a sentence or two.',
+      parameters: obj({ question: S('What to find, in the user\'s words, e.g. "Where is the share button?"') }, ['question'])
+    },
+    {
       name: 'get_selected_text',
       description:
         'The text the user has selected (highlighted) in the app they are using. Use it when they talk about "this text", "the selected part" ' +
@@ -344,6 +353,10 @@ function createTools(ctx) {
     async look_at_screen({ question }) {
       if (!ctx.lookAtScreen) return { error: 'Seeing the screen is not available here.' };
       return ctx.lookAtScreen(String(question || 'What is on the screen?'));
+    },
+    async point_out({ question }) {
+      if (!ctx.pointOut) return { error: 'Highlighting the screen is not available here.' };
+      return ctx.pointOut(String(question || 'What is on the screen?'));
     },
     async get_selected_text() {
       if (!ctx.readSelection) return { error: 'Not available here.' };

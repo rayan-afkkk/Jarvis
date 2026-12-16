@@ -524,4 +524,10 @@ test('screen tools go through the app: look, read the selection, write into the 
   const { quickReply } = require('../src/main/assistant');
   assert.strictEqual(quickReply('write_text', { text: 'x' }, { written: true }), 'Done.');
   assert.strictEqual(quickReply('look_at_screen', {}, { answer: 'x' }), null); // the model phrases what it saw
+  const pointed = [];
+  const t2 = makeTools({ pointOut: async (q) => (pointed.push(q), { found: true, highlighted: [{ number: 1, label: 'Share' }] }) }).tools;
+  assert.strictEqual((await t2.run('point_out', { question: 'Where is share?' })).found, true);
+  assert.deepStrictEqual(pointed, ['Where is share?']);
+  assert.ok(t2.enabledDeclarations().some((d) => d.name === 'point_out'));
+  assert.strictEqual(quickReply('point_out', {}, { found: true }), null);
 });

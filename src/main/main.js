@@ -14,6 +14,7 @@ const { Scheduler } = require('./scheduler');
 const { NotificationWatcher } = require('./notifications');
 const { GhostAgent } = require('./ghost');
 const { LiveSession, pickLiveModel } = require('./live');
+const pointer = require('./pointer');
 const { Tts, chunkText, GEMINI_VOICES, STYLE_HINT } = require('./tts');
 const weather = require('./weather');
 const platform = require('./platform');
@@ -920,6 +921,7 @@ function onWakeCommand(isLive = false) {
   }
   stopSpeaking();
   clearCollapse();
+  overlay.clearHighlight();
   noteActiveWindow();
   log('Woke on "Hey Jarvis"');
   if (isLive) {
@@ -940,6 +942,7 @@ async function onWake(kind = 'clap') {
   }
   stopSpeaking();
   clearCollapse();
+  overlay.clearHighlight();
   noteActiveWindow();
   log(kind === 'word' ? 'Woke on "Hey Jarvis"' : 'Woke on double clap');
   const now = new Date();
@@ -1139,6 +1142,29 @@ const overlay = {
   },
   setLabel(text) {
     send(overlayWin, 'overlay:cmd', { type: 'label', text });
+  },
+  /** Draw numbered highlight boxes with short explanations; they fade out on their own after `ms`. */
+  highlight(targets, ms = 16000) {
+    const { win } = ensureOverlay();
+    clearTimeout(this.hlTimer);
+    const go = () => {
+      win.showInactive();
+      send(win, 'overlay:cmd', { type: 'highlight', accent: settings.get('accent'), targets, ms });
+    };
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go);
+    else go();
+    this.highlighting = true;
+    this.hlTimer = setTimeout(() => this.clearHighlight(), ms + 100);
+  },
+  clearHighlight() {
+    clearTimeout(this.hlTimer);
+    if (!this.highlighting) return;
+    this.highlighting = false;
+    if (!overlayWin || overlayWin.isDestroyed()) return;
+    send(overlayWin, 'overlay:cmd', { type: 'unhighlight' });
+    setTimeout(() => {
+      if (overlayWin && !overlayWin.isDestroyed() && !this.highlighting && !(ghost && ghost.running)) overlayWin.hide();
+    }, 450);
   }
 };
 
@@ -1261,6 +1287,47 @@ async function lookAtScreen(question) {
   return { app: w ? w.app : undefined, window: w ? w.title : undefined, answer: res.text || 'Could not make it out.' };
 }
 
+/** "Where is X?" — find it on screen, highlight it with the overlay and explain it. */
+async function pointOut(question) {
+  if (ghost && ghost.running) return { error: 'The ghost cursor is using the screen right now. Ask again when it is done.' };
+  overlay.clearHighlight();
+  await new Promise((r) => setTimeout(r, overlayWin && overlayWin.isVisible() ? 160 : 0));
+  const [shot, w] = await Promise.all([captureScreen(1920), noteActiveWindow()]);
+  let elements = [];
+  try {
+    const raw = await Promise.race([platform.uiElements({ max: 120 }), new Promise((r) => setTimeout(() => r(null), 1400))]);
+    elements = pointer.elementsOnGrid(raw, shot);
+  } catch {}
+  const where = w && (w.app || w.title) ? `The user is in ${w.app || 'an app'}${w.title ? ` ("${w.title}")` : ''}.\n` : '';
+  const res = await gemini.generate({
+    model: settings.get('chatModel'),
+    contents: [
+      {
+        role: 'user',
+        parts: [{ inlineData: { mimeType: 'image/jpeg', data: shot.jpegBase64 } }, { text: pointer.buildPrompt(question, { where, elements }) }]
+      }
+    ],
+    responseMimeType: 'application/json',
+    thinkingLevel: 'low',
+    timeoutMs: 30000
+  });
+  const r = pointer.parseReply(res.text);
+  const rects = pointer.toOverlayRects(r.targets, shot, elements);
+  if (rects.length) {
+    overlay.highlight(rects);
+    log(`Pointed out: ${rects.map((t) => t.label || `#${t.n}`).join(', ')}`);
+  }
+  return {
+    found: rects.length > 0,
+    highlighted: rects.map((t) => ({ number: t.n, label: t.label, explain: t.explain })),
+    answer: r.answer || (rects.length ? '' : 'I could not find it on the screen.'),
+    note: rects.length
+      ? 'These are now highlighted on the screen with numbered glowing boxes. Tell the user where to look and how it works, briefly.'
+      : 'Nothing was highlighted. Tell the user where it usually is or how to get there.',
+    app: w ? w.app : undefined
+  };
+}
+
 /** Clickable elements of the active window, mapped onto the screenshot's 0-1000 grid (Windows only). */
 async function ghostElements(shot) {
   const r = await platform.uiElements();
@@ -1288,6 +1355,7 @@ async function ghostElements(shot) {
 function startGhost(task) {
   if (ghost.running) return { error: 'The ghost cursor is already busy with another task.' };
   flow.turn++; // cancels any pending follow-up listening
+  overlay.clearHighlight();
   if (IS_MAC) {
     if (!systemPreferences.isTrustedAccessibilityClient(true)) {
       return { error: 'macOS needs Accessibility permission for Jarvis (System Settings › Privacy & Security › Accessibility). I opened the prompt.' };
@@ -1703,6 +1771,7 @@ function wireIpc() {
         break;
       case 'dismiss':
         if (flow.phase === 'confirm' && flow.confirmPending) return flow.confirmPending(false, 'dismissed');
+        overlay.clearHighlight();
         if (live.active) return endLive();
         stopSpeaking();
         cancelListen();
@@ -1882,6 +1951,7 @@ app.whenReady().then(async () => {
     runRoutine: (name) => runRoutine(name, { fromModel: true }),
     startGhost: (task) => startGhost(task),
     lookAtScreen: (q) => lookAtScreen(q),
+    pointOut: (q) => pointOut(q),
     readSelection: () => readSelection(),
     writeText: (t) => writeIntoApp(t),
     recentNotifications: () => notificationList(),
@@ -1982,6 +2052,7 @@ function toolLabel(name, args = {}) {
     system_status: 'Checking system',
     take_screenshot: 'Taking screenshot',
     look_at_screen: 'Looking at your screen',
+    point_out: 'Finding it on your screen',
     get_selected_text: 'Reading your selection',
     write_text: 'Writing it in',
     recent_notifications: 'Checking notifications'
