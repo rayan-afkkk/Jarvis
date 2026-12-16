@@ -24,7 +24,7 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 
 ## Install
 
-1. Go to the repo's **Releases** page (or the **Actions** tab → latest run → *Artifacts*) and download:
+1. Go to the repo's **Releases** page → **Jarvis (latest build)** (every push updates it) and download:
    - Windows: `Jarvis-Setup-x.y.z.exe`
    - Mac: `Jarvis-x.y.z-arm64.dmg` (Apple silicon) or `-x64.dmg` (Intel)
    - Linux: `Jarvis-x.y.z.AppImage`
@@ -96,14 +96,14 @@ You can also set `GEMINI_API_KEY` in your environment instead of saving a key in
 
 ### Releasing
 
-The **Build Jarvis** workflow runs on every push: tests, then Windows/Mac/Linux installers (downloadable from the run's *Artifacts*). To publish a release:
+The **Build Jarvis** workflow runs on every push: tests, then Windows/Mac/Linux installers, which it puts on the **latest** release on the Releases page. To publish a numbered release:
 
 ```bash
 npm version patch          # bumps package.json and creates a tag like v0.1.1
 git push --follow-tags
 ```
 
-The tag push builds everything and attaches the installers to a new GitHub Release.
+The tag push builds everything and puts the installers on a new release named after the tag.
 
 ### How it's built
 

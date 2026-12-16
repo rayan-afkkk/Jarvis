@@ -1,7 +1,7 @@
 name: Build Jarvis
 
-# Every push and PR: run tests and build installers for Windows, macOS and Linux (downloadable from the run's Artifacts).
-# Push a tag like v0.1.0 to also publish them as a GitHub Release.
+# Every push: run tests and build installers for Windows, macOS and Linux, then put them on the
+# repo's Releases page ("latest" for branch pushes; a tag like v0.1.0 gets its own release).
 on:
   push:
     branches: ['**']
@@ -43,6 +43,8 @@ jobs:
             target: --linux
             files: dist/*.AppImage
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write # to upload the installers to Releases
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -59,25 +61,20 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: jarvis-${{ runner.os }}
-          path: ${{ matrix.files }}
-          if-no-files-found: error
-          retention-days: 3 # installers are big; old builds clean themselves up
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*
-          generate_release_notes: true
+      # Installers go to the repo's Releases page (artifact storage fills up fast with ~500 MB per build).
+      # Branch pushes update the "latest" release; a v* tag gets its own release.
+      - name: Put the installer in the repo's Releases
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then REL="$GITHUB_REF_NAME"; TITLE="Jarvis $GITHUB_REF_NAME"; else REL=latest; TITLE="Jarvis (latest build)"; fi
+          NOTES="Built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Windows: Jarvis-Setup-*.exe · Mac: *.dmg · Linux: *.AppImage"
+          for i in 1 2 3 4 5; do
+            gh release view "$REL" >/dev/null 2>&1 && break
+            gh release create "$REL" --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA" $([[ $REL == latest ]] && echo --prerelease) && break
+            sleep $((i * 5))
+          done
+          gh release edit "$REL" --notes "$NOTES"
+          gh release upload "$REL" ${{ matrix.files }} --clobber
