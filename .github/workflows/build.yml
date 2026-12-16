@@ -80,5 +80,7 @@ jobs:
           gh release upload "$REL" ${{ matrix.files }} --clobber
           # Older builds had the version in the file name; drop those so only the fixed names remain.
           if [[ $REL == latest ]]; then
-            gh release view latest --json assets --jq '.assets[].name' | grep -E '[0-9]+\.[0-9]+\.[0-9]+' | while read -r old; do gh release delete-asset latest "$old" -y || true; done
+            # (another platform's job may already have removed them: finding nothing is fine)
+            old=$(gh release view latest --json assets --jq '.assets[].name' | grep -E '[0-9]+\.[0-9]+\.[0-9]+' || true)
+            for f in $old; do gh release delete-asset latest "$f" -y || true; done
           fi
