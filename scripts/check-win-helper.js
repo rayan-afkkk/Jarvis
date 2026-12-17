@@ -33,9 +33,9 @@ const platform = require('../src/main/platform');
   const doc = el.items.find((x) => x.type === 'Document' || x.type === 'Edit');
   if (!doc || !Number.isInteger(doc.i)) throw new Error('elements carry no index for UI Automation actions');
   await platform.winHelper.call('tap', { x: doc.l + Math.round(doc.w / 2), y: doc.t + Math.round(doc.h / 2), button: 'left', count: 1 });
-  const back = await platform.winHelper.call('cursor');
-  console.log('cursor after tap', back);
-  if (back[0] !== 7 || back[1] !== 9) throw new Error('tap did not put the cursor back');
+  const restored = await platform.winHelper.call('cursor');
+  console.log('cursor after tap', restored);
+  if (restored[0] !== 7 || restored[1] !== 9) throw new Error('tap did not put the cursor back');
   // Focus the text area through UI Automation (no mouse), then type fast and read it back.
   const how = await platform.uiAct(doc.i, 'focus');
   console.log('uiAct focus ->', how);
