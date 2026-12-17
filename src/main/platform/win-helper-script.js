@@ -52,13 +52,45 @@ public static class JInput {
     Send(new INPUT[] { Mouse(0x0800, unchecked((uint)(notches * 120))) });
   }
 
-  public static void Type(string text) {
-    foreach (char ch in text) {
-      if (ch == '\n') { Keys(new ushort[] { 0x0D }); continue; }
-      if (ch == '\r') continue;
-      Send(new INPUT[] { Key(0, ch, 0x0004), Key(0, ch, 0x0004 | 0x0002) });
-      Thread.Sleep(8);
+  // The ghost has its own pointer: borrow the real one for a few milliseconds, then put it back where the user left it.
+  public static void Tap(int x, int y, string button, int count) {
+    POINT old; GetCursorPos(out old);
+    uint down = 0x0002, up = 0x0004;
+    if (button == "right") { down = 0x0008; up = 0x0010; }
+    SetCursorPos(x, y);
+    Thread.Sleep(14);
+    for (int c = 0; c < count; c++) {
+      Send(new INPUT[] { Mouse(down, 0), Mouse(up, 0) });
+      if (c + 1 < count) Thread.Sleep(45);
     }
+    Thread.Sleep(12);
+    SetCursorPos(old.X, old.Y);
+  }
+
+  public static void TapScroll(int x, int y, int notches) {
+    POINT old; GetCursorPos(out old);
+    SetCursorPos(x, y);
+    Thread.Sleep(12);
+    Send(new INPUT[] { Mouse(0x0800, unchecked((uint)(notches * 120))) });
+    Thread.Sleep(12);
+    SetCursorPos(old.X, old.Y);
+  }
+
+  // Types in small bursts: much faster than one key at a time, and apps still keep up.
+  public static void Type(string text) {
+    var batch = new System.Collections.Generic.List<INPUT>();
+    foreach (char ch in text) {
+      if (ch == '\r') continue;
+      if (ch == '\n') {
+        if (batch.Count > 0) { Send(batch.ToArray()); batch.Clear(); }
+        Keys(new ushort[] { 0x0D });
+        continue;
+      }
+      batch.Add(Key(0, ch, 0x0004));
+      batch.Add(Key(0, ch, 0x0004 | 0x0002));
+      if (batch.Count >= 32) { Send(batch.ToArray()); batch.Clear(); Thread.Sleep(6); }
+    }
+    if (batch.Count > 0) Send(batch.ToArray());
   }
 
   public static void Keys(ushort[] vks) {
@@ -121,6 +153,43 @@ using System.Windows.Automation;
 
 public static class JUia {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  static System.Collections.Generic.List<AutomationElement> last = new System.Collections.Generic.List<AutomationElement>();
+
+  // Act on an element from the last list without touching the mouse. Returns how, or "" when it has no usable pattern.
+  public static string Act(int i, string action, int timeoutMs) {
+    var list = last;
+    if (i < 0 || i >= list.Count) return "";
+    var e = list[i];
+    string res = "";
+    var t = new Thread(() => { try { res = DoAct(e, action); } catch { res = ""; } });
+    t.IsBackground = true;
+    t.Start();
+    // Invoking a button that opens a modal dialog can block until the dialog closes: it did run.
+    if (!t.Join(timeoutMs)) return "invoked";
+    return res;
+  }
+
+  static string DoAct(AutomationElement e, string action) {
+    object p;
+    var ct = e.Current.ControlType;
+    bool field = ct == ControlType.Edit || ct == ControlType.Document;
+    if (action == "focus" || field) {
+      if (!e.Current.IsKeyboardFocusable) return "";
+      e.SetFocus();
+      return "focused";
+    }
+    if (e.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); return "invoked"; }
+    if (e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) { ((TogglePattern)p).Toggle(); return "toggled"; }
+    // Selecting a list row is not the same as clicking it (it would not open it), so rows fall back to a click.
+    bool row = ct == ControlType.ListItem || ct == ControlType.TreeItem || ct == ControlType.DataItem;
+    if (!row && e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) { ((SelectionItemPattern)p).Select(); return "selected"; }
+    if (!row && e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out p)) {
+      var ec = (ExpandCollapsePattern)p;
+      if (ec.Current.ExpandCollapseState == ExpandCollapseState.Expanded) ec.Collapse(); else ec.Expand();
+      return "expanded";
+    }
+    return "";
+  }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
 
   static string Esc(string s) {
@@ -167,10 +236,11 @@ public static class JUia {
     cr.Add(AutomationElement.ControlTypeProperty);
     cr.Add(AutomationElement.BoundingRectangleProperty);
     cr.Add(AutomationElement.IsEnabledProperty);
-    cr.AutomationElementMode = AutomationElementMode.None;
+    cr.AutomationElementMode = AutomationElementMode.Full; // keep live references so the ghost can act on them
     AutomationElementCollection all;
     using (cr.Activate()) { all = root.FindAll(TreeScope.Descendants, cond); }
     var sb = new StringBuilder("[");
+    var kept = new System.Collections.Generic.List<AutomationElement>();
     int n = 0;
     foreach (AutomationElement e in all) {
       if (n >= max) break;
@@ -185,12 +255,14 @@ public static class JUia {
       if (nm.Trim().Length == 0 && !field) continue;
       string type = ct.ProgrammaticName.Replace("ControlType.", "");
       if (n > 0) sb.Append(',');
-      sb.Append("{\"type\":\"").Append(type).Append("\",\"name\":\"").Append(Esc(nm))
+      kept.Add(e);
+      sb.Append("{\"i\":").Append(n).Append(",\"type\":\"").Append(type).Append("\",\"name\":\"").Append(Esc(nm))
         .Append("\",\"l\":").Append((int)r.Left).Append(",\"t\":").Append((int)r.Top)
         .Append(",\"w\":").Append((int)r.Width).Append(",\"h\":").Append((int)r.Height).Append('}');
       n++;
     }
     sb.Append(']');
+    last = kept;
     return sb.ToString();
   }
 }
@@ -383,6 +455,9 @@ while ($true) {
       'move'   { [JInput]::Move([int]$c.x, [int]$c.y) }
       'click'  { if ($null -ne $c.x) { [JInput]::Move([int]$c.x, [int]$c.y); Start-Sleep -Milliseconds 40 }; [JInput]::Click([string]$c.button, [int]$c.count) }
       'scroll' { [JInput]::Scroll([int]$c.notches) }
+      'tap'    { [JInput]::Tap([int]$c.x, [int]$c.y, [string]$c.button, [int]$c.count) }
+      'tapscroll' { [JInput]::TapScroll([int]$c.x, [int]$c.y, [int]$c.notches) }
+      'uiact'  { if ($script:uia) { $result = [JUia]::Act([int]$c.i, [string]$c.action, 1500) } else { $result = '' } }
       'type'   { [JInput]::Type([string]$c.text) }
       'keys'   { [JInput]::Keys([uint16[]]$c.vks) }
       'cursor' { $result = [JInput]::Cursor() }

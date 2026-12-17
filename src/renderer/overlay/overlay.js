@@ -247,10 +247,13 @@
         break;
       case 'hide':
         document.body.classList.remove('on');
-        ghost.classList.remove('thinking');
+        ghost.classList.remove('thinking', 'looking');
         break;
       case 'move':
         moveTo(m.x, m.y, m.ms);
+        break;
+      case 'look':
+        ghost.classList.toggle('looking', !!m.on);
         break;
       case 'think':
         ghost.classList.toggle('thinking', !!m.on);
@@ -268,6 +271,7 @@
         break;
       case 'label':
         labelText.textContent = m.text || 'Ghost';
+        ghost.classList.remove('looking');
         break;
       case 'highlight':
         accent = m.accent || accent;

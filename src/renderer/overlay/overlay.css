@@ -24,6 +24,8 @@ body.on .ghost { opacity: 1; }
 .label { position: absolute; left: 20px; top: 18px; display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px 5px 8px; border-radius: 999px;
   background: rgba(18,18,20,.86); backdrop-filter: blur(12px); color: #F4F4F5; font-size: 12px; font-weight: 500; letter-spacing: .005em; white-space: nowrap;
   border: 1px solid rgba(255,255,255,.10); box-shadow: 0 6px 20px rgba(0,0,0,.35); transition: opacity 160ms ease; }
+/* Stepping aside while the ghost takes its screenshot. */
+.ghost.looking .label { opacity: 0; transition-duration: 90ms; }
 .spark { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .ghost.thinking .spark { animation: blink .9s ease-in-out infinite; }
 @keyframes blink { 50% { opacity: .25; } }

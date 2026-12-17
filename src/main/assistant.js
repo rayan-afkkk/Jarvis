@@ -197,6 +197,9 @@ class Assistant {
     this.currentTurn = userTurn;
     const actions = [];
     let reply = '';
+    // Short commands ("open spotify", "what's the time") need no deliberation: minimal thinking answers seconds sooner.
+    // Long or multi-step typed requests get a little more.
+    const deep = !audio && (String(text).length > 160 || !(await quickOk()));
 
     try {
       for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -205,7 +208,7 @@ class Assistant {
           system: this.systemPrompt(),
           contents: this.history,
           tools,
-          thinkingLevel: 'low',
+          thinkingLevel: deep ? 'low' : 'minimal',
           signal: controller.signal
         });
         if (controller.signal.aborted) throw Object.assign(new Error('Cancelled.'), { status: -1 });

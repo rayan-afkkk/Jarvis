@@ -196,14 +196,13 @@ test('ghost agent maps 0-1000 coordinates, executes, and finishes on done', asyn
   assert.strictEqual(statuses.at(-1), 'end');
 });
 
-test('ghost agent stops when the user grabs the mouse', async () => {
+test('ghost has its own pointer: the user moving theirs does not stop it, stop() does', async () => {
   const settings = tmpStore(DEFAULT_SETTINGS);
-  let cursor = { x: 10, y: 10 };
   const gemini = fakeGemini([
     [{ functionCall: { name: 'wait', args: { seconds: 0, note: 'Waiting' } } }],
-    [{ functionCall: { name: 'done', args: { success: true, summary: 'x' } } }]
+    [{ functionCall: { name: 'done', args: { success: true, summary: 'Finished.' } } }]
   ]);
-  const agent = new GhostAgent({
+  const deps = {
     gemini,
     settings,
     platform: { input: {} },
@@ -211,17 +210,81 @@ test('ghost agent stops when the user grabs the mouse', async () => {
     overlay: { show() {}, hide() {}, moveTo: async () => {}, pulse() {}, setLabel() {} },
     confirm: async () => true,
     openExternal: async () => {},
-    getCursor: () => {
-      const c = cursor;
-      cursor = { x: 900, y: 900 }; // user moves after the first check
-      return c;
-    },
+    getCursor: () => ({ x: Math.random() * 1000, y: Math.random() * 1000 }), // the user is busy with their own mouse
     onStatus: () => {}
-  });
+  };
+  const agent = new GhostAgent(deps);
   agent._act = async () => ({ waited: true });
   const r = await agent.run('anything');
-  assert.strictEqual(r.success, false);
-  assert.match(r.summary, /moved the mouse/);
+  assert.deepStrictEqual([r.success, r.summary], [true, 'Finished.']);
+
+  const g2 = fakeGemini([[{ functionCall: { name: 'wait', args: { seconds: 0, note: 'Waiting' } } }], [{ functionCall: { name: 'done', args: { success: true, summary: 'x' } } }]]);
+  const stopper = new GhostAgent({ ...deps, gemini: g2 });
+  stopper._act = async () => {
+    stopper.stop('Stopped. You pressed Escape.');
+    return { waited: true };
+  };
+  const r2 = await stopper.run('anything');
+  assert.deepStrictEqual([r2.success, r2.summary], [false, 'Stopped. You pressed Escape.']);
+});
+
+test('ghost presses listed elements without the mouse, falls back to a quick tap, and types into fields by id', async () => {
+  const settings = tmpStore(DEFAULT_SETTINGS);
+  const did = [];
+  const gemini = fakeGemini([
+    [
+      { functionCall: { name: 'click_element', args: { id: 1, note: 'Save' } } },
+      { functionCall: { name: 'click_element', args: { id: 2, note: 'Picture' } } },
+      { functionCall: { name: 'type_text', args: { id: 3, text: 'hello', press_enter: true, note: 'Typing' } } }
+    ],
+    [{ functionCall: { name: 'done', args: { success: true, summary: 'Done.' } } }]
+  ]);
+  let frame = 0;
+  const looks = [];
+  const agent = new GhostAgent({
+    gemini,
+    settings,
+    platform: {
+      uiAct: async (i, action) => (did.push(['ui', i, action]), i === 0 || i === 2 ? (action === 'focus' ? 'focused' : 'invoked') : ''),
+      input: {
+        tap: async (x, y, o) => did.push(['tap', x, y, o.button, o.count]),
+        click: async () => did.push(['real click: must not happen']),
+        type: async (t) => did.push(['type', t]),
+        keys: async (k) => did.push(['keys', k])
+      }
+    },
+    capture: async () => ({ jpegBase64: 'AAAA', bounds: { x: 0, y: 0, width: 1000, height: 1000 }, scaleFactor: 1 }),
+    elements: async () => ({
+      title: 'Editor',
+      items: [
+        { id: 1, idx: 0, type: 'Button', name: 'Save', x: 100, y: 50, sx: 100, sy: 50 },
+        { id: 2, idx: 1, type: 'ListItem', name: 'Picture', x: 300, y: 400, sx: 300, sy: 400 },
+        { id: 3, idx: 2, type: 'Edit', name: 'Search', x: 500, y: 60, sx: 500, sy: 60 }
+      ]
+    }),
+    peek: async () => Buffer.alloc(16, frame++ < 3 ? frame * 40 : 200), // changes for a bit, then holds still
+    overlay: { show() {}, hide() {}, moveTo: async () => {}, pulse() {}, setLabel() {}, look: (on) => looks.push(on) },
+    confirm: async () => true,
+    openExternal: async () => {},
+    onStatus: () => {}
+  });
+  const r = await agent.run('save and search');
+  assert.strictEqual(r.summary, 'Done.');
+  assert.deepStrictEqual(did, [
+    ['ui', 0, 'click'],
+    ['ui', 1, 'click'],
+    ['tap', 300, 400, 'left', 1],
+    ['ui', 2, 'focus'],
+    ['type', 'hello'],
+    ['keys', 'enter']
+  ]);
+  assert.ok(looks.includes(true), 'the label steps aside before the next screenshot');
+  assert.strictEqual(gemini.calls[0].thinkingLevel, 'low');
+  assert.strictEqual(gemini.calls[1].thinkingLevel, 'minimal', 'later steps think less');
+  assert.match(gemini.calls[0].system, /your own pointer/);
+  const { frameDiff } = require('../src/main/ghost');
+  assert.strictEqual(frameDiff(Buffer.from([1, 2, 3, 0]), Buffer.from([1, 2, 3, 9])), 0);
+  assert.strictEqual(frameDiff(Buffer.from([0, 0, 0, 0]), Buffer.from([30, 30, 30, 0])), 30);
 });
 
 test('ghost runs a batch of actions in one turn, clicks listed elements, and learns', async () => {

@@ -1164,7 +1164,8 @@ function ensureOverlay() {
     });
     overlayWin.setAlwaysOnTop(true, 'screen-saver');
     overlayWin.setIgnoreMouseEvents(true);
-    overlayWin.setContentProtection(true);
+    // Not content-protected: the ghost shows up in screen recordings and shares. Its own screenshots see it too,
+    // and its prompt says to ignore its pointer.
     if (IS_MAC) overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     overlayWin.loadFile(R('overlay', 'index.html'));
   } else {
@@ -1194,14 +1195,18 @@ const overlay = {
   async moveTo(x, y) {
     const b = overlayWin.getBounds();
     const from = this.pos || { x, y };
-    // Quick glide: ~160 ms for short hops, at most ~420 ms across the screen.
-    const ms = Math.round(Math.max(160, Math.min(420, 120 + Math.hypot(x - from.x, y - from.y) * 0.22)));
+    // Quick glide: ~110 ms for short hops, at most ~300 ms across the screen. Act as it lands, not after.
+    const ms = Math.round(Math.max(110, Math.min(300, 90 + Math.hypot(x - from.x, y - from.y) * 0.16)));
     send(overlayWin, 'overlay:cmd', { type: 'move', x: x - b.x, y: y - b.y, ms });
     this.pos = { x, y };
-    await new Promise((r) => setTimeout(r, ms));
+    await new Promise((r) => setTimeout(r, Math.round(ms * 0.75)));
   },
   think(on) {
     if (overlayWin && !overlayWin.isDestroyed()) send(overlayWin, 'overlay:cmd', { type: 'think', on: !!on });
+  },
+  /** While the ghost takes a screenshot its label steps aside so it doesn't hide anything. */
+  look(on) {
+    if (overlayWin && !overlayWin.isDestroyed()) send(overlayWin, 'overlay:cmd', { type: 'look', on: !!on });
   },
   pulse(x, y) {
     const b = overlayWin.getBounds();
@@ -1396,11 +1401,20 @@ async function pointOut(question) {
 }
 
 /** Clickable elements of the active window, mapped onto the screenshot's 0-1000 grid (Windows only). */
-async function ghostElements(shot) {
+/** A tiny raw frame of the main screen; the ghost compares two of these to tell when the screen has settled. */
+async function peekScreen() {
+  const d = screen.getPrimaryDisplay();
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 192, height: Math.round((192 * d.size.height) / d.size.width) } });
+  const src = sources.find((s) => String(s.display_id) === String(d.id)) || sources[0];
+  return src ? src.thumbnail.toBitmap() : null;
+}
+
+async function ghostElements() {
   const r = await platform.uiElements();
   if (!r) return null;
-  const b = shot.bounds;
-  const sf = shot.scaleFactor || 1;
+  const d = screen.getPrimaryDisplay();
+  const b = d.bounds;
+  const sf = d.scaleFactor || 1;
   const items = [];
   for (const e of r.items || []) {
     const cx = (e.l + e.w / 2) / sf;
@@ -1408,6 +1422,7 @@ async function ghostElements(shot) {
     if (cx < b.x || cy < b.y || cx > b.x + b.width || cy > b.y + b.height) continue;
     items.push({
       id: items.length + 1,
+      idx: Number.isInteger(e.i) ? e.i : undefined, // lets the ghost press it through UI Automation
       type: e.type,
       name: e.name,
       x: Math.round(((cx - b.x) / b.width) * 1000),
@@ -1437,13 +1452,9 @@ function startGhost(task) {
   log(`Ghost started: ${task}`);
   globalShortcut.register('Escape', () => ghost.stop('Stopped. You pressed Escape.'));
   clearCollapse();
-  // Keep the notch out of the ghost's screenshots (only while it runs, so normal screen recordings still show it).
-  notchWin.setContentProtection(true);
-  const unprotect = () => notchWin && !notchWin.isDestroyed() && notchWin.setContentProtection(false);
   ghost
     .run(task)
     .then(async (r) => {
-      unprotect();
       globalShortcut.unregister('Escape');
       log(`Ghost ${r.success ? 'finished' : 'stopped'}: ${r.summary}`);
       if (['listening', 'confirm'].includes(flow.phase)) return; // the user already moved on
@@ -1457,7 +1468,6 @@ function startGhost(task) {
       else collapseLater(8000);
     })
     .catch((e) => {
-      unprotect();
       globalShortcut.unregister('Escape');
       log(`Ghost error: ${e.message}`);
       toast(e.message, 'error', '', 5000);
@@ -2247,7 +2257,7 @@ app.whenReady().then(async () => {
     overlay,
     confirm,
     openExternal: (u) => shell.openExternal(u),
-    getCursor: () => screen.getCursorScreenPoint(),
+    peek: peekScreen,
     elements: ghostElements,
     lessons: () => data.get('ghostLessons') || [],
     learn: (tip) => {

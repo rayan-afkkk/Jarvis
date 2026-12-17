@@ -174,6 +174,36 @@ const input = {
     return run('xdotool', ['mousemove', String(x), String(y), 'click', '--repeat', String(count), btn]);
   },
 
+  /**
+   * The ghost's click: the user's pointer is borrowed for a split second and put straight back,
+   * so the ghost has its own pointer and the user's stays where they left it.
+   */
+  async tap(x, y, { button = 'left', count = 1, scale = 1 } = {}) {
+    x = Math.round(x);
+    y = Math.round(y);
+    if (PLATFORM === 'win32') return winHelper.call('tap', { x: Math.round(x * scale), y: Math.round(y * scale), button, count });
+    if (PLATFORM === 'darwin') {
+      const [down, up, b] = button === 'right' ? [3, 4, 1] : [1, 2, 0];
+      let s = `${MAC_MOUSE} var old = $.CGEventGetLocation($.CGEventCreate(null)); post(5, ${x}, ${y}, 0); delay(0.015);`;
+      for (let i = 1; i <= count; i++) s += ` post(${down}, ${x}, ${y}, ${b}, ${i}); post(${up}, ${x}, ${y}, ${b}, ${i}); delay(0.04);`;
+      return jxa(`${s} post(5, old.x, old.y, 0);`);
+    }
+    const btn = { left: '1', middle: '2', right: '3' }[button] || '1';
+    return run('xdotool', ['mousemove', String(x), String(y), 'click', '--repeat', String(count), btn, 'mousemove', 'restore']);
+  },
+
+  /** Scroll the area under x,y without leaving the user's pointer there. */
+  async scrollAt(x, y, direction, amount = 5, scale = 1) {
+    x = Math.round(x);
+    y = Math.round(y);
+    if (PLATFORM === 'win32') return winHelper.call('tapscroll', { x: Math.round(x * scale), y: Math.round(y * scale), notches: direction === 'up' ? amount : -amount });
+    if (PLATFORM === 'darwin') {
+      await jxa(`${MAC_MOUSE} post(5, ${x}, ${y}, 0);`);
+      return this.scroll(direction, amount);
+    }
+    return run('xdotool', ['mousemove', String(x), String(y), 'click', '--repeat', String(Math.abs(amount)), direction === 'up' ? '4' : '5', 'mousemove', 'restore']);
+  },
+
   async scroll(direction, amount = 5) {
     const notches = direction === 'up' ? amount : -amount;
     if (PLATFORM === 'win32') return winHelper.call('scroll', { notches });
@@ -190,7 +220,7 @@ const input = {
     if (PLATFORM === 'darwin') {
       return jxa(`var se = Application('System Events'); se.keystroke(${JSON.stringify(text)});`);
     }
-    return run('xdotool', ['type', '--delay', '12', '--', text], { timeout: 60000 });
+    return run('xdotool', ['type', '--delay', '6', '--', text], { timeout: 60000 });
   },
 
   async keys(combo) {
@@ -225,6 +255,19 @@ async function uiElements({ max = 80, budget = 900 } = {}) {
   const raw = await winHelper.call('elements', { max, budget }, budget + 1500);
   if (!raw) return null;
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
+}
+
+/**
+ * Click or focus element i of the last uiElements() list through UI Automation, without the mouse.
+ * Resolves to how it was done ("invoked", "toggled", "selected", "expanded", "focused") or "" when the element can't be.
+ */
+async function uiAct(i, action = 'click') {
+  if (PLATFORM !== 'win32' || !Number.isInteger(i)) return '';
+  try {
+    return String((await winHelper.call('uiact', { i, action }, 4000)) || '');
+  } catch {
+    return '';
+  }
 }
 
 // ---------- The window the user is working in ----------
@@ -582,4 +625,4 @@ function stopAll() {
   if (winHelper) winHelper.stop();
 }
 
-module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks, uiElements, activeWindow, listWindows, windowAction, nowPlaying, mediaCommand, winHelper };
+module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks, uiElements, uiAct, activeWindow, listWindows, windowAction, nowPlaying, mediaCommand, winHelper };
