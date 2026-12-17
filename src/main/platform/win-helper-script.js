@@ -228,6 +228,144 @@ public static class JWin {
   $script:jwin = $true
 } catch { }
 
+# Open windows: list, focus, minimize, close (kept separate so a failure here can't affect input).
+try {
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class JWins {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+  static Dictionary<uint, string> names = new Dictionary<uint, string>();
+
+  static string Esc(string s) {
+    var sb = new StringBuilder();
+    foreach (char ch in s) {
+      if (ch == '"' || ch == '\\') sb.Append('\\').Append(ch);
+      else if (ch < 0x20) sb.Append(' ');
+      else sb.Append(ch);
+    }
+    return sb.ToString();
+  }
+
+  static string AppName(uint pid) {
+    string n;
+    if (names.TryGetValue(pid, out n)) return n;
+    n = "";
+    try {
+      var p = System.Diagnostics.Process.GetProcessById((int)pid);
+      n = p.ProcessName;
+      try { var d = p.MainModule.FileVersionInfo.FileDescription; if (!String.IsNullOrEmpty(d)) n = d; } catch { }
+    } catch { }
+    names[pid] = n;
+    return n;
+  }
+
+  public static string List() {
+    var sb = new StringBuilder("[");
+    IntPtr fg = GetForegroundWindow();
+    int n = 0;
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      if (n >= 40 || !IsWindowVisible(h)) return true;
+      if (GetWindow(h, 4) != IntPtr.Zero) return true;
+      int ex = GetWindowLong(h, -20);
+      if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return true;
+      int cloaked = 0;
+      try { DwmGetWindowAttribute(h, 14, out cloaked, 4); } catch { }
+      if (cloaked != 0) return true;
+      var t = new StringBuilder(512);
+      GetWindowText(h, t, 512);
+      string title = t.ToString();
+      if (title.Trim().Length == 0 || title == "Program Manager") return true;
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      if (n > 0) sb.Append(',');
+      sb.Append("{\"id\":\"").Append(h.ToInt64()).Append("\",\"title\":\"").Append(Esc(title))
+        .Append("\",\"app\":\"").Append(Esc(AppName(pid))).Append("\",\"pid\":").Append(pid)
+        .Append(",\"min\":").Append(IsIconic(h) ? "true" : "false")
+        .Append(",\"active\":").Append(h == fg ? "true" : "false").Append('}');
+      n++;
+      return true;
+    }, IntPtr.Zero);
+    sb.Append(']');
+    return sb.ToString();
+  }
+
+  public static bool Act(long id, string action) {
+    IntPtr h = new IntPtr(id);
+    if (action == "close") return PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+    if (action == "minimize") return ShowWindow(h, 6);
+    if (IsIconic(h)) ShowWindow(h, 9);
+    // Windows only lets the foreground app hand focus over; a tap of Alt and joining input queues gets around that.
+    keybd_event(0x12, 0, 0, UIntPtr.Zero);
+    keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    uint pid;
+    uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+    uint me = GetCurrentThreadId();
+    bool joined = fgThread != me && AttachThreadInput(me, fgThread, true);
+    BringWindowToTop(h);
+    bool ok = SetForegroundWindow(h);
+    if (joined) AttachThreadInput(me, fgThread, false);
+    return ok;
+  }
+}
+"@
+  $script:jwins = $true
+} catch { }
+
+# Now playing (Spotify or any app that shows media controls), through Windows' media session API.
+$script:mediaReady = $null
+function JAwait($op, [Type]$type) {
+  $t = $script:asTask.MakeGenericMethod($type).Invoke($null, @($op))
+  $null = $t.Wait(5000)
+  return $t.Result
+}
+function JMediaInit {
+  if ($null -ne $script:mediaReady) { return $script:mediaReady }
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $script:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq ('IAsyncOperation' + [char]96 + '1') })[0]
+    $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+    $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
+    $script:mediaMgr = JAwait ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    $script:mediaReady = $null -ne $script:mediaMgr
+  } catch { $script:mediaReady = $false }
+  return $script:mediaReady
+}
+function JMediaSession {
+  $all = @($script:mediaMgr.GetSessions())
+  if ($all.Count -eq 0) { return $null }
+  $playing = @($all | Where-Object { [int]$_.GetPlaybackInfo().PlaybackStatus -eq 4 })
+  $spotify = @($all | Where-Object { $_.SourceAppUserModelId -match 'spotify' })
+  if (($playing | Where-Object { $_.SourceAppUserModelId -match 'spotify' })) { return @($playing | Where-Object { $_.SourceAppUserModelId -match 'spotify' })[0] }
+  if ($playing.Count) { return $playing[0] }
+  $cur = $script:mediaMgr.GetCurrentSession()
+  if ($cur) { return $cur }
+  if ($spotify.Count) { return $spotify[0] }
+  return $all[0]
+}
+$script:artKey = ''
+$script:art = $null
+
 [JInput]::Init()
 [Console]::Out.WriteLine('{"ready":true}')
 [Console]::Out.Flush()
@@ -265,7 +403,74 @@ while ($true) {
         } catch { }
         $result = @{ title = [string]$fgTitle; app = $name; pid = [int]$fgPid }
       }
-      'ping'   { $result = @{ uia = $script:uia } }
+      'wins' {
+        if (-not $script:jwins) { throw 'window list unavailable' }
+        $result = [JWins]::List()
+      }
+      'winact' {
+        if (-not $script:jwins) { throw 'window control unavailable' }
+        $result = [JWins]::Act([long]$c.hwnd, [string]$c.action)
+      }
+      'media' {
+        if (-not (JMediaInit)) { $result = $null; break }
+        $s = JMediaSession
+        if ($null -eq $s) { $result = $null; break }
+        $p = JAwait ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        $pi = $s.GetPlaybackInfo()
+        $tl = $s.GetTimelineProperties()
+        $key = "$($s.SourceAppUserModelId)|$($p.Title)|$($p.Artist)"
+        if ($key -ne $script:artKey) {
+          $script:artKey = $key
+          $script:art = $null
+          try {
+            if ($p.Thumbnail) {
+              $st = JAwait ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+              $size = [uint32]$st.Size
+              if ($size -gt 0 -and $size -lt 4000000) {
+                $rd = [Windows.Storage.Streams.DataReader]::new($st.GetInputStreamAt(0))
+                $null = JAwait ($rd.LoadAsync($size)) ([uint32])
+                $bytes = New-Object byte[] $size
+                $rd.ReadBytes($bytes)
+                $script:art = "data:$($st.ContentType);base64," + [Convert]::ToBase64String($bytes)
+              }
+            }
+          } catch { }
+        }
+        $age = 0
+        try { $age = ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalSeconds } catch { }
+        $result = @{
+          app = [string]$s.SourceAppUserModelId
+          title = [string]$p.Title
+          artist = [string]$p.Artist
+          album = [string]$p.AlbumTitle
+          status = [int]$pi.PlaybackStatus
+          position = $tl.Position.TotalSeconds
+          duration = ($tl.EndTime - $tl.StartTime).TotalSeconds
+          age = $age
+          shuffle = $pi.IsShuffleActive
+          repeat = if ($null -ne $pi.AutoRepeatMode) { [int]$pi.AutoRepeatMode } else { $null }
+          canSeek = [bool]$pi.Controls.IsPlaybackPositionEnabled
+          art = $script:art
+        }
+      }
+      'mediacmd' {
+        if (-not (JMediaInit)) { throw 'media controls unavailable' }
+        $s = JMediaSession
+        if ($null -eq $s) { throw 'nothing is playing' }
+        $pi = $s.GetPlaybackInfo()
+        $op = switch ([string]$c.action) {
+          'play' { $s.TryPlayAsync() }
+          'pause' { $s.TryPauseAsync() }
+          'next' { $s.TrySkipNextAsync() }
+          'previous' { $s.TrySkipPreviousAsync() }
+          'shuffle' { $s.TryChangeShuffleActiveAsync(-not [bool]$pi.IsShuffleActive) }
+          'repeat' { $m = 0; if ($null -ne $pi.AutoRepeatMode) { $m = ([int]$pi.AutoRepeatMode + 1) % 3 }; $s.TryChangeAutoRepeatModeAsync($m) }
+          'seek' { $s.TryChangePlaybackPositionAsync([long]([double]$c.value * 10000000)) }
+          default { $s.TryTogglePlayPauseAsync() }
+        }
+        $result = JAwait $op ([bool])
+      }
+      'ping'   { $result = @{ uia = $script:uia; wins = $script:jwins } }
       default  { throw "unknown op $($c.op)" }
     }
     [Console]::Out.WriteLine((@{ id = $id; ok = $true; result = $result } | ConvertTo-Json -Compress -Depth 4))

@@ -45,7 +45,10 @@ function quickReply(name, args = {}, result = {}) {
     case 'play_youtube':
       return result.playing ? 'Playing it.' : "Here's what YouTube found.";
     case 'media_control':
-      return { play: 'Playing.', pause: 'Paused.', next: 'Skipped.', previous: 'Going back.' }[args.action] || 'Done.';
+      return { play: 'Playing.', pause: 'Paused.', next: 'Skipped.', previous: 'Going back.', shuffle: 'Shuffle toggled.', repeat: 'Repeat changed.' }[args.action] || 'Done.';
+    case 'switch_window':
+      if (result.shown) return "Here are your windows.";
+      return { focus: `Switched to ${result.app || result.window || args.name}.`, minimize: 'Minimized.', close: 'Closed it.' }[result.done] || null;
     case 'volume':
       if (args.action === 'mute') return 'Muted.';
       if (args.action === 'unmute') return 'Unmuted.';
@@ -137,6 +140,7 @@ class Assistant {
       '- When a tool can do what the user wants, call it immediately instead of explaining how. Chain several tools if needed.',
       '- After tools run, confirm briefly what you did. If a tool returns an error, say what went wrong in plain words.',
       '- You can see the screen: when the user refers to something they are looking at ("this", "here", "what does it say", "reply to this"), call look_at_screen first instead of asking them to describe it.',
+      '- "Switch to X", "go to my X window", "minimize X": call switch_window. "Show my windows": switch_window with no name. "What song is this": now_playing.',
       '- When they ask where something is on screen, what a button or icon does, or how to do something in the app they are in, call point_out: it highlights it on screen. Then say where to look and how it works in a sentence or two.',
       '- For a selection ("rewrite this", "translate what I highlighted") use get_selected_text, then write_text to put the result back if they want it in the app; otherwise just say it.',
       '- For multi-step work inside apps or websites (clicking, typing, filling forms, writing documents), call start_ghost_task with a complete, specific task.',

@@ -17,6 +17,19 @@
     <span id="clock" class="clock">--:--</span>
   </div>
 
+  <div class="layer compact" data-layer="music">
+    <span id="mArt" class="m-art"><b class="unread" id="mUnread" hidden></b></span>
+    <span class="m-text grow min0"><span id="mTitle" class="m-title"></span><span id="mArtist" class="m-artist"></span></span>
+    <span class="m-ctl">
+      <button class="m-btn" data-mcmd="previous" aria-label="Previous"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M19 20 9 12l10-8v16z"></path><path d="M5 19V5"></path></svg></button>
+      <button class="m-btn play" data-mcmd="toggle" aria-label="Play or pause"><svg class="play-ic" viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M7 4.5v15c0 .8.9 1.3 1.6.8l11-7.5c.6-.4.6-1.2 0-1.6l-11-7.5C7.9 3.2 7 3.7 7 4.5z"></path></svg><svg class="pause-ic" viewBox="0 0 24 24" aria-hidden="true"><rect class="f" x="6" y="5" width="4" height="14" rx="1"></rect><rect class="f" x="14" y="5" width="4" height="14" rx="1"></rect></svg></button>
+      <button class="m-btn" data-mcmd="next" aria-label="Next"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="m5 4 10 8-10 8V4z"></path><path d="M19 5v14"></path></svg></button>
+      <button class="m-btn" data-hub="windows" aria-label="Switch windows" title="Windows"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="7.5" height="6.5" rx="1.5"></rect><rect x="13" y="4.5" width="7.5" height="6.5" rx="1.5"></rect><rect x="3.5" y="13" width="7.5" height="6.5" rx="1.5"></rect><rect x="13" y="13" width="7.5" height="6.5" rx="1.5"></rect></svg></button>
+    </span>
+    <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <span id="mClock" class="clock"></span>
+  </div>
+
   <div class="layer compact" data-layer="listening">
     <span id="listenOrb" class="orb sm live"><i></i></span>
     <span id="listenText" class="grow label nowrap ellipsis">Listening</span>
@@ -127,9 +140,92 @@
     <div class="row actions">
       <button class="chip" data-action="talk"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>Talk</button>
       <button class="chip" data-action="ghost-prompt"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.2l13.6 7.9c.6.4.5 1.3-.2 1.5l-5.4 1.5-2.6 5.1c-.3.7-1.3.6-1.5-.1L4 4.3c-.2-.8.4-1.4 1-1.1z"></path></svg>Ghost</button>
+      <button class="chip" data-action="open-hub"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="7.5" height="6.5" rx="1.5"></rect><rect x="13" y="4.5" width="7.5" height="6.5" rx="1.5"></rect><rect x="3.5" y="13" width="7.5" height="6.5" rx="1.5"></rect><rect x="13" y="13" width="7.5" height="6.5" rx="1.5"></rect></svg>Music &amp; windows</button>
       <button class="chip" data-action="open-center"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"></rect><rect x="13" y="4" width="7" height="7" rx="1.5"></rect><rect x="4" y="13" width="7" height="7" rx="1.5"></rect><rect x="13" y="13" width="7" height="7" rx="1.5"></rect></svg>Command Center</button>
       <button class="icon-btn push" data-action="dismiss" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
     </div>
+  </div>
+
+  <div class="layer card hub" data-layer="hub">
+    <div class="row hub-head">
+      <div class="tabs" role="tablist" aria-label="Notch sections">
+        <button role="tab" data-tab="home">Home</button>
+        <button role="tab" data-tab="music">Now Playing</button>
+        <button role="tab" data-tab="windows">Windows</button>
+      </div>
+      <span id="hubClock" class="clock"></span>
+      <button class="icon-btn lit" data-action="talk" aria-label="Talk" title="Talk"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg></button>
+      <button class="icon-btn lit" data-action="open-menu" aria-label="Type to Jarvis" title="Type to Jarvis"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"></rect><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"></path></svg></button>
+      <button class="icon-btn" data-action="dismiss" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
+    </div>
+
+    <section class="pane" data-pane="home">
+      <div class="np" id="homePlayer">
+        <span class="art md" id="hArt"></span>
+        <div class="col grow min0 np-info">
+          <div class="row np-line"><span id="hTitle" class="np-title ellipsis"></span><span id="hArtist" class="np-artist ellipsis"></span></div>
+          <div class="row prog-row"><span class="tnum" id="hPos">0:00</span><span class="prog" id="hProg"><span></span></span><span class="tnum" id="hDur">0:00</span></div>
+          <span id="hSrc" class="np-src"></span>
+        </div>
+        <div class="row ctl">
+          <button class="round" data-mcmd="previous" aria-label="Previous"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M19 20 9 12l10-8v16z"></path><path d="M5 19V5"></path></svg></button>
+          <button class="round big play" data-mcmd="toggle" aria-label="Play or pause"><svg class="play-ic" viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M7 4.5v15c0 .8.9 1.3 1.6.8l11-7.5c.6-.4.6-1.2 0-1.6l-11-7.5C7.9 3.2 7 3.7 7 4.5z"></path></svg><svg class="pause-ic" viewBox="0 0 24 24" aria-hidden="true"><rect class="f" x="6" y="5" width="4" height="14" rx="1"></rect><rect class="f" x="14" y="5" width="4" height="14" rx="1"></rect></svg></button>
+          <button class="round" data-mcmd="next" aria-label="Next"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="m5 4 10 8-10 8V4z"></path><path d="M19 5v14"></path></svg></button>
+        </div>
+      </div>
+      <div class="np-empty" id="homeEmpty">
+        <span class="art md empty"></span>
+        <div class="col grow"><span class="np-title">Nothing playing</span><span class="np-src">Play something and it shows up here.</span></div>
+        <button class="btn" data-action="open-player">Open Spotify</button>
+      </div>
+      <div class="divider"></div>
+      <div class="row sec-head"><span class="sec-t">Open windows</span><span id="winCount" class="sec-n"></span><span class="hint push">← → to pick · Enter to switch</span></div>
+      <div class="wrow" id="homeWins"></div>
+      <div class="say"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg><span>Or just say “switch to Chrome” or “next song”</span></div>
+    </section>
+
+    <section class="pane" data-pane="music">
+      <div class="big-np" id="bigPlayer">
+        <span class="art lg" id="bArt"></span>
+        <div class="col grow min0 big-info">
+          <span id="bSrc" class="np-src">Spotify</span>
+          <span id="bTitle" class="big-title"></span>
+          <span id="bArtist" class="np-artist"></span>
+          <div class="seek-wrap">
+            <span class="prog lg seek" id="bProg" role="slider" aria-label="Song position" tabindex="0"><span></span></span>
+            <div class="row times"><span class="tnum" id="bPos">0:00</span><span class="tnum push" id="bDur">0:00</span></div>
+          </div>
+          <div class="row ctl big-ctl">
+            <button class="round sm" id="bShuffle" data-mcmd="shuffle" aria-label="Shuffle" title="Shuffle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"></path></svg></button>
+            <button class="round" data-mcmd="previous" aria-label="Previous"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M19 20 9 12l10-8v16z"></path><path d="M5 19V5"></path></svg></button>
+            <button class="round big play" data-mcmd="toggle" aria-label="Play or pause"><svg class="play-ic" viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M7 4.5v15c0 .8.9 1.3 1.6.8l11-7.5c.6-.4.6-1.2 0-1.6l-11-7.5C7.9 3.2 7 3.7 7 4.5z"></path></svg><svg class="pause-ic" viewBox="0 0 24 24" aria-hidden="true"><rect class="f" x="6" y="5" width="4" height="14" rx="1"></rect><rect class="f" x="14" y="5" width="4" height="14" rx="1"></rect></svg></button>
+            <button class="round" data-mcmd="next" aria-label="Next"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="m5 4 10 8-10 8V4z"></path><path d="M19 5v14"></path></svg></button>
+            <button class="round sm" id="bRepeat" data-mcmd="repeat" aria-label="Repeat" title="Repeat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m17 2 4 4-4 4"></path><path d="M3 11v-1a4 4 0 0 1 4-4h14"></path><path d="m7 22-4-4 4-4"></path><path d="M21 13v1a4 4 0 0 1-4 4H3"></path></svg><b class="rep1">1</b></button>
+          </div>
+          <div class="row vol-row">
+            <span class="vol-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M4 10v4h4l5 4V6L8 10z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path></svg></span>
+            <input id="vol" type="range" min="0" max="100" step="1" value="50" aria-label="Volume">
+            <button class="chip" data-action="open-player" id="openPlayer">Open Spotify</button>
+          </div>
+        </div>
+      </div>
+      <div class="np-empty big" id="bigEmpty">
+        <span class="art lg empty"></span>
+        <div class="col grow"><span class="big-title">Nothing playing</span><span class="np-src">Start a song in Spotify, YouTube or any player.</span></div>
+        <button class="btn primary" data-action="open-player">Open Spotify</button>
+      </div>
+    </section>
+
+    <section class="pane" data-pane="windows">
+      <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4.2-4.2"></path></svg><input id="winSearch" autocomplete="off" placeholder="Search open windows" aria-label="Search open windows"></label>
+      <div class="wgrid" id="winGrid"></div>
+      <div class="row wfoot">
+        <button class="btn primary" data-wact="focus">Switch</button>
+        <button class="btn" data-wact="minimize">Minimize</button>
+        <button class="btn danger" data-wact="close">Close</button>
+        <span class="hint push">↑ ↓ ← → pick · Enter switch · Esc close</span>
+      </div>
+    </section>
   </div>
 
   <button id="hit" class="hit" aria-label="Open Jarvis"></button>

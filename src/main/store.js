@@ -78,6 +78,8 @@ const DEFAULT_SETTINGS = {
   location: null,
   accent: '#FF8A3D',
   startAtLogin: true,
+  notchMusic: true, // show what's playing (Spotify first) in the notch, with controls
+  hubHotkey: 'CommandOrControl+Alt+Space', // opens the window switcher in the notch
   autoUpdate: true, // download new versions from the repo's releases and install them while the user is away
   firstRunDone: false,
   wake: {

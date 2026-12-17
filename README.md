@@ -23,6 +23,7 @@ Powered by the **Gemini API**. Runs on **Windows, macOS and Linux**.
 | **Sees your screen** | "What's this error?", "summarize this page", "what did James say in this email?": Jarvis looks at your screen and knows which app you're in. Highlight text and say "rewrite this more politely" or "translate this to Urdu", and it writes the result straight back into your app. It never sends anything itself. |
 | **Shows you where things are** | "Where's the export button?", "how do I add a filter here?", "what does this icon do?": Jarvis dims the screen, puts a glowing numbered box around the right buttons (in order, for how-to questions) with a short note next to each, and explains it out loud. The boxes fade after a few seconds. On Windows it snaps the boxes onto the real controls. |
 | **Updates itself** | Every new build reaches you over the air. On Windows and Linux Jarvis downloads it quietly and installs it while you're away from the laptop (or say "update yourself", or press *Restart to update* in the Command Center). On Mac it tells you a new version is out and opens the download. Turn it off in *Settings → Updates*. |
+| **Music and windows in the notch** | When Spotify (or any player) is playing, the notch turns into a little player with the cover, the song and a beat. Hover it for previous / pause / next. Click it to open the hub: **Home** (player plus your open windows), **Now Playing** (big cover, seek bar, shuffle, repeat, volume) and **Windows** (live thumbnails of every open window: search, switch, minimize or close, all from the keyboard). `Ctrl + Alt + Space` opens the window switcher from anywhere, or just say "switch to Chrome", "minimize Spotify", "what song is this?". |
 | **Notifications in the notch** | WhatsApp, Mail, Teams, Slack and browser notifications drop into the notch with the app icon and a countdown. **Reply** by voice, have Jarvis **read** them out, or ask "what did I miss?". Do-not-disturb collects them quietly. |
 | **The notch** | A small floating island at the top of the screen (on a Mac it hangs from the edge like a real notch). It stretches for quick status and springs open into a card when you tap it, wake it, or Jarvis needs you. While idle it shows a running timer and a dot for unread notifications. You can type commands into it too. |
 | **Ghost cursor** | Looks at your screen, plans, and clicks/types/scrolls to finish multi-step tasks in any app or site. It glides to each target and can chain several actions per step. On Windows it also reads the app's buttons and fields (UI Automation) so it clicks exactly. Press **Esc**, hit stop, or grab your mouse to take over. It always asks before sending, buying, deleting or posting. |
@@ -58,7 +59,8 @@ You only download Jarvis by hand once. After that it checks this repo's **latest
 - **Microphone**: needed for the wake word and voice. Approve it when asked.
 - **Notifications**: on Windows and Linux Jarvis reads them with no setup. On macOS give Jarvis **Full Disk Access** (*System Settings → Privacy & Security*) so it can read Notification Center.
 - **macOS only**: for the ghost cursor, allow Jarvis in *System Settings → Privacy & Security* → **Accessibility** (mouse/keyboard) and **Screen Recording** (so it can see the screen). Jarvis opens these prompts the first time you spawn the ghost.
-- **Linux**: the ghost cursor uses `xdotool` (X11); volume uses `pactl`; media keys use `playerctl`. Install them with your package manager.
+- **macOS, music and windows in the notch**: the first time, macOS asks to let Jarvis control Spotify/Music and System Events. Say OK.
+- **Linux**: the ghost cursor uses `xdotool` (X11); volume uses `pactl`; music uses `playerctl`; the window switcher uses `wmctrl`. Install them with your package manager.
 
 ## Using it
 
@@ -67,7 +69,10 @@ You only download Jarvis by hand once. After that it checks this repo's **latest
 | "Hey Jarvis" | Greeting, then Jarvis listens |
 | "Hey Jarvis, what's the weather?" | Skips the greeting and answers |
 | `Ctrl + Shift + Space` (`⌘ + Shift + Space` on Mac) | Talk without the wake word (change it in Settings) |
-| Click the notch | Opens a quick box to type a command, Talk, or open the Command Center |
+| Click the notch | Opens the hub: music, open windows, Talk, and a box to type a command (right-click goes straight to the type box) |
+| `Ctrl + Alt + Space` (`⌘ + Option + Space` on Mac) | Window switcher in the notch: type to search, arrows to pick, Enter to switch |
+| "Switch to Chrome" / "minimize Spotify" / "show my windows" | Switches, minimizes or lists your windows |
+| "What song is this?" / "next song" / "shuffle" | Spotify first, otherwise whatever is playing |
 | "Open Spotify and play some lofi" | Opens apps and plays music |
 | "Remind me in 20 minutes to stretch" | Notch, voice and notification when it's due |
 | "What's the weather tomorrow?" | Uses your home city |
@@ -132,6 +137,7 @@ src/
     live.js             realtime voice: one Gemini Live WebSocket session per conversation
     updater.js          over-the-air updates from the repo's latest release
     pointer.js          "where is X?": finds things on a screenshot and turns them into highlight boxes
+    hub.js              the notch hub: now playing (polled from the OS) and the open-windows list
     tools.js            every action Jarvis can take, as Gemini function declarations
     ghost.js            ghost cursor: screenshot (+ UI elements) → Gemini picks actions → glide + do them; learns tips
     tts.js              natural voice: Gemini TTS, model auto-discovery, sentence pipelining, cache

@@ -15,6 +15,13 @@ const DECLARATIONS = {
     { name: 'open_app', description: 'Open an installed desktop app by name, e.g. "Chrome", "VS Code", "Spotify", "Word", "Calculator".', parameters: obj({ name: S('App name as the user said it') }, ['name']) },
     { name: 'close_app', description: 'Close a running app gracefully. The user may lose unsaved work, so the system will ask them first.', parameters: obj({ name: S('App name') }, ['name']) },
     { name: 'find_files', description: 'Search Desktop, Documents and Downloads for files or folders whose name matches.', parameters: obj({ query: S('Part of the file name') }, ['query']) },
+    {
+      name: 'switch_window',
+      description:
+        'Switch to, minimize or close one open window (e.g. "switch to Chrome", "go to my Word doc", "minimize Spotify"). ' +
+        'Without a name it shows the window switcher in the notch ("show my windows").',
+      parameters: obj({ name: S('App or window title as the user said it'), action: S('What to do with it (default focus)', { enum: ['focus', 'minimize', 'close'] }) })
+    },
     { name: 'open_path', description: 'Open a file or folder with its default app. Use a path returned by find_files, or a well-known folder name like "Downloads".', parameters: obj({ path: S('Absolute path, or Desktop/Documents/Downloads/Pictures/Music/Videos') }, ['path']) }
   ],
   web: [
@@ -23,7 +30,8 @@ const DECLARATIONS = {
     { name: 'play_youtube', description: 'Find a video or song on YouTube and start playing the top result in the browser.', parameters: obj({ query: S('What to play') }, ['query']) }
   ],
   media: [
-    { name: 'media_control', description: 'Control whatever music or video is playing.', parameters: obj({ action: S('Action', { enum: ['play', 'pause', 'next', 'previous'] }) }, ['action']) },
+    { name: 'media_control', description: 'Control whatever music or video is playing (Spotify first).', parameters: obj({ action: S('Action', { enum: ['play', 'pause', 'next', 'previous', 'shuffle', 'repeat'] }) }, ['action']) },
+    { name: 'now_playing', description: 'What song is playing right now (title, artist, app) and whether it is paused.', parameters: obj({}) },
     { name: 'volume', description: 'Change the system volume.', parameters: obj({ action: S('What to do', { enum: ['set', 'up', 'down', 'mute', 'unmute', 'get'] }), level: N('0-100, only for "set"') }, ['action']) }
   ],
   system: [
@@ -248,8 +256,25 @@ function createTools(ctx) {
       return { opened: url, playing: url !== searchUrl };
     },
     async media_control({ action }) {
+      if (ctx.mediaCommand) {
+        try {
+          await ctx.mediaCommand(action);
+          return { done: action };
+        } catch (e) {
+          if (['shuffle', 'repeat'].includes(action)) throw e;
+        }
+      }
+      if (['shuffle', 'repeat'].includes(action)) return { error: 'Not available here.' };
       await platform.system.media(action);
       return { done: action };
+    },
+    async now_playing() {
+      if (!ctx.nowPlaying) return { error: 'Not available here.' };
+      return ctx.nowPlaying();
+    },
+    async switch_window({ name, action }) {
+      if (!ctx.switchWindow) return { error: 'Not available here.' };
+      return ctx.switchWindow(String(name || ''), action || 'focus');
     },
     async volume({ action, level }) {
       if (action === 'get') return { volume: await platform.system.getVolume() };
@@ -385,8 +410,9 @@ function createTools(ctx) {
   async function run(name, args = {}) {
     const fn = impl[name];
     if (!fn) return { error: `Unknown tool ${name}` };
-    if (RISKY.has(name) && settings.get('safety.confirmRisky') !== false) {
-      const label = name === 'close_app' ? `Close ${args.name}? Unsaved work could be lost.` : 'Lock the laptop now?';
+    const risky = RISKY.has(name) || (name === 'switch_window' && args && args.action === 'close');
+    if (risky && settings.get('safety.confirmRisky') !== false) {
+      const label = name === 'close_app' ? `Close ${args.name}? Unsaved work could be lost.` : name === 'switch_window' ? `Close ${args.name}? Unsaved work could be lost.` : 'Lock the laptop now?';
       const ok = await ctx.confirm(label);
       if (!ok) return { cancelled: true, note: 'The user said no.' };
     }

@@ -533,4 +533,22 @@ test('screen tools go through the app: look, read the selection, write into the 
   const t3 = makeTools({ updateJarvis: async () => ({ upToDate: true, version: '0.2.40' }) }).tools;
   assert.deepStrictEqual(await t3.run('update_jarvis'), { upToDate: true, version: '0.2.40' });
   assert.ok(t3.enabledDeclarations().some((d) => d.name === 'update_jarvis'));
+  // Window switching and music from the notch.
+  const asked = [];
+  const t4 = makeTools({
+    switchWindow: async (name, action) => (asked.push(`${action}:${name}`), name ? { done: action, window: 'Inbox - Mail', app: 'Google Chrome' } : { shown: true, windows: [] }),
+    nowPlaying: async () => ({ app: 'Spotify', title: 'Golden Hour', artist: 'Nova Lane', playing: true }),
+    mediaCommand: async (a) => asked.push(`media:${a}`),
+    confirm: async (q) => (asked.push(`confirm:${q}`), false)
+  }).tools;
+  assert.strictEqual((await t4.run('switch_window', { name: 'chrome' })).done, 'focus');
+  assert.strictEqual((await t4.run('switch_window', {})).shown, true);
+  assert.strictEqual((await t4.run('switch_window', { name: 'chrome', action: 'close' })).cancelled, true); // asks first
+  assert.strictEqual((await t4.run('now_playing')).title, 'Golden Hour');
+  assert.deepStrictEqual(await t4.run('media_control', { action: 'shuffle' }), { done: 'shuffle' });
+  assert.deepStrictEqual(asked, ['focus:chrome', 'focus:', 'confirm:Close chrome? Unsaved work could be lost.', 'media:shuffle']);
+  const decl = t4.enabledDeclarations().map((d) => d.name);
+  for (const n of ['switch_window', 'now_playing']) assert.ok(decl.includes(n), n);
+  assert.strictEqual(quickReply('switch_window', { name: 'chrome' }, { done: 'focus', app: 'Google Chrome' }), 'Switched to Google Chrome.');
+  assert.strictEqual(quickReply('now_playing', {}, { title: 'x' }), null);
 });

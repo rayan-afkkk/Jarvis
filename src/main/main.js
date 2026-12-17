@@ -16,6 +16,7 @@ const { GhostAgent } = require('./ghost');
 const { LiveSession, pickLiveModel } = require('./live');
 const pointer = require('./pointer');
 const { Updater } = require('./updater');
+const { MediaWatcher, mergeWindows, findWindow, sourceKey } = require('./hub');
 const { Tts, chunkText, GEMINI_VOICES, STYLE_HINT } = require('./tts');
 const weather = require('./weather');
 const platform = require('./platform');
@@ -27,8 +28,8 @@ const R = (...p) => path.join(__dirname, '..', 'renderer', ...p);
 const PRELOAD = path.join(__dirname, '..', 'preload', 'preload.js');
 const IS_MAC = process.platform === 'darwin';
 const IS_LINUX = process.platform === 'linux';
-const NOTCH_W = 540;
-const NOTCH_H = 360;
+const NOTCH_W = 660;
+const NOTCH_H = 540;
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.platform === 'win32') app.setAppUserModelId('com.rayanafkkk.jarvis');
@@ -57,6 +58,7 @@ let quitting = false;
 let micReady = false;
 let voices = [];
 let updater = null;
+let media = null;
 const startedAt = Date.now();
 
 const flow = {
@@ -128,6 +130,7 @@ function goIdle() {
   flow.phase = 'idle';
   flow.ghostAwaitingTask = false;
   flow.replyTo = null;
+  stopHubRefresh();
   setNotchFocusable(false);
   notch({ mode: 'idle' });
   pushLive();
@@ -622,6 +625,10 @@ function onLivePlaybackEnd() {
 }
 
 function onLiveTurnDone() {
+  if (flow.pendingHub && !ghost.running) {
+    endLive({ idle: false });
+    return openHub(flow.pendingHub);
+  }
   if (live.endAfterTurn) return endLive();
   if (ghost.running || flow.phase === 'confirm') return;
   flow.phase = 'listening';
@@ -847,6 +854,10 @@ async function deliverReply(res, { heard, source, turn }) {
   notch({ mode: 'reply', heard, text: reply || 'Done.' });
   await speak(reply, { interruptible: source === 'voice' });
   if (flow.phase !== 'reply' || flow.turn !== turn) return { reply };
+  if (flow.pendingHub) {
+    openHub(flow.pendingHub);
+    return { reply };
+  }
   if (source === 'voice' && !ghost.running) {
     // Conversation mode: keep listening for a follow-up straight away, no need to clap again.
     voiceTurn({ prompt: 'Anything else?', followUp: true, afterSpeech: true });
@@ -1455,6 +1466,156 @@ function startGhost(task) {
   return { started: true, note: 'The ghost cursor is now doing the task on screen. Tell the user in a few words that you are on it.' };
 }
 
+// ---------- Notch hub: music and window switching ----------
+const hub = { tab: 'home', windows: [], winTimer: null, refreshing: null };
+
+const hubOpen = () => flow.phase === 'hub';
+const musicOn = () => settings.get('notchMusic') !== false;
+
+function startMedia() {
+  media = new MediaWatcher({ read: () => platform.nowPlaying(), isFast: hubOpen });
+  media.on('change', (m) => send(notchWin, 'notch:media', musicOn() ? m : null));
+  applyMusicSetting();
+}
+
+function applyMusicSetting() {
+  if (!media) return;
+  if (musicOn()) media.start();
+  else {
+    media.stop();
+    send(notchWin, 'notch:media', null);
+  }
+}
+
+/** Jarvis's own windows never show up in the switcher. */
+function ownWindows() {
+  const wins = [notchWin, overlayWin, listenerWin].filter((w) => w && !w.isDestroyed());
+  return {
+    ownIds: wins.map((w) => {
+      try {
+        return sourceKey(w.getMediaSourceId());
+      } catch {
+        return '';
+      }
+    }).filter(Boolean),
+    ownTitles: wins.map((w) => w.getTitle()).filter(Boolean)
+  };
+}
+
+async function refreshWindows({ thumbs = true } = {}) {
+  if (hub.refreshing) return hub.refreshing;
+  hub.refreshing = (async () => {
+    try {
+      const [list, sources] = await Promise.all([
+        platform.listWindows(),
+        thumbs
+          ? desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 360, height: 225 }, fetchWindowIcons: true }).catch(() => [])
+          : []
+      ]);
+      const src = sources.map((s) => ({
+        id: s.id,
+        name: s.name,
+        thumbnail: s.thumbnail && !s.thumbnail.isEmpty() ? `data:image/jpeg;base64,${s.thumbnail.toJPEG(68).toString('base64')}` : null,
+        appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.resize({ width: 32, height: 32 }).toDataURL() : null
+      }));
+      // No window tool on this Linux box: fall back to what the capturer can see.
+      const base = list.length ? list : src.map((s) => ({ id: sourceKey(s.id), title: s.name, app: '', pid: 0 })).filter((w) => w.id);
+      hub.windows = mergeWindows(base, src, ownWindows()).slice(0, 30);
+    } catch (e) {
+      log(`Couldn't list windows: ${e.message}`);
+    }
+    send(notchWin, 'notch:windows', hub.windows);
+    return hub.windows;
+  })();
+  try {
+    return await hub.refreshing;
+  } finally {
+    hub.refreshing = null;
+  }
+}
+
+function stopHubRefresh() {
+  clearInterval(hub.winTimer);
+  hub.winTimer = null;
+}
+
+/** Open the big notch: player, windows, and the ask box one tap away. */
+function openHub(tab = 'home') {
+  if (ghost && ghost.running) return false;
+  clearCollapse();
+  stopSpeaking();
+  if (live.active) endLive({ idle: false });
+  if (flow.phase === 'listening') cancelListen();
+  overlay.clearHighlight();
+  flow.pendingHub = null;
+  flow.phase = 'hub';
+  hub.tab = ['home', 'music', 'windows'].includes(tab) ? tab : 'home';
+  setNotchFocusable(true);
+  notch({ mode: 'hub', tab: hub.tab, music: musicOn() });
+  send(notchWin, 'notch:media', musicOn() && media ? media.current : null);
+  if (media && musicOn()) media.poke(60);
+  send(notchWin, 'notch:windows', hub.windows);
+  refreshWindows();
+  stopHubRefresh();
+  hub.winTimer = setInterval(() => (hubOpen() ? hub.tab !== 'music' && refreshWindows() : stopHubRefresh()), 5000);
+  Promise.resolve(platform.system.getVolume())
+    .then((v) => Number.isFinite(Number(v)) && v !== null && send(notchWin, 'notch:volume', Number(v)))
+    .catch(() => {});
+  return true;
+}
+
+async function mediaCmd(action, value) {
+  try {
+    await platform.mediaCommand(action, value, media && media.current);
+  } catch (e) {
+    toast(`Couldn't ${action} the music`, 'error');
+    log(`Media ${action} failed: ${e.message}`);
+  }
+  if (media) media.poke(350);
+}
+
+async function windowAct(id, action) {
+  const w = hub.windows.find((x) => x.id === String(id));
+  if (!w) return { error: 'That window is gone.' };
+  if (action === 'focus' && hubOpen()) goIdle(); // let go of focus first so the window can take it
+  try {
+    await platform.windowAction(w, action);
+  } catch (e) {
+    toast(`Couldn't ${action} ${w.app || 'that window'}`, 'error');
+    return { error: e.message };
+  }
+  if (action !== 'focus' && hubOpen()) setTimeout(() => refreshWindows(), 450);
+  return { ok: true };
+}
+
+/** Voice: "switch to chrome", "minimize spotify", "show my windows". */
+async function switchWindow(name, action = 'focus') {
+  action = ['focus', 'minimize', 'close'].includes(action) ? action : 'focus';
+  const list = await refreshWindows({ thumbs: false });
+  if (!String(name || '').trim()) {
+    flow.pendingHub = 'windows'; // opens once the reply is said
+    return { shown: true, windows: list.slice(0, 12).map((w) => `${w.app ? `${w.app}: ` : ''}${w.title}`), note: 'The window switcher opens in the notch after you reply. Keep the reply very short.' };
+  }
+  const w = findWindow(list, name, bestMatch);
+  if (!w) return { error: `No open window matches "${name}".`, windows: list.slice(0, 12).map((x) => `${x.app ? `${x.app}: ` : ''}${x.title}`) };
+  const r = await windowAct(w.id, action);
+  return r.error ? r : { done: action, window: w.title, app: w.app };
+}
+
+async function nowPlayingInfo() {
+  const fresh = media && media.current && Date.now() - media.current.at < 6000 ? media.current : await platform.nowPlaying();
+  if (!fresh) return { playing: false, note: 'Nothing is playing right now.' };
+  const t = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+  return {
+    app: fresh.app,
+    title: fresh.title,
+    artist: fresh.artist,
+    album: fresh.album,
+    playing: fresh.playing,
+    position: fresh.duration ? `${t(fresh.position)} of ${t(fresh.duration)}` : undefined
+  };
+}
+
 // ---------- Windows ----------
 function placeNotch() {
   if (!notchWin) return;
@@ -1489,7 +1650,7 @@ function createNotch() {
   notchWin.loadFile(R('notch', 'index.html'));
   notchWin.once('ready-to-show', () => notchWin.showInactive());
   notchWin.on('blur', () => {
-    if (flow.phase === 'menu') goIdle();
+    if (flow.phase === 'menu' || flow.phase === 'hub') goIdle();
   });
 }
 
@@ -1629,6 +1790,15 @@ let rebuildTray = () => {};
 function registerHotkey() {
   globalShortcut.unregisterAll();
   if (ghost && ghost.running) globalShortcut.register('Escape', () => ghost.stop('Stopped. You pressed Escape.'));
+  const hubKey = settings.get('hubHotkey');
+  if (hubKey) {
+    try {
+      const ok = globalShortcut.register(hubKey, () => (hubOpen() ? goIdle() : openHub('windows')));
+      if (!ok) log(`Hotkey ${hubKey} is taken by another app`);
+    } catch (e) {
+      log(`Invalid hotkey "${hubKey}": ${e.message}`);
+    }
+  }
   if (!settings.get('wake.hotkeyEnabled')) return;
   const accel = settings.get('wake.hotkey') || DEFAULT_SETTINGS.wake.hotkey;
   try {
@@ -1662,6 +1832,7 @@ function applySettings() {
   applyLoginItem();
   sendListenerConfig();
   send(notchWin, 'notch:config', notchConfig());
+  applyMusicSetting();
   rebuildTray();
   const wantNotifs = settings.get('notifications.mirror') !== false && settings.get('skills.notifications') !== false;
   if (wantNotifs !== !!notifier) startNotifications();
@@ -1827,6 +1998,28 @@ function wireIpc() {
         setNotchFocusable(true);
         notch({ mode: 'menu' });
         break;
+      case 'open-hub':
+        openHub(a.tab);
+        break;
+      case 'hub-tab':
+        hub.tab = ['home', 'music', 'windows'].includes(a.tab) ? a.tab : 'home';
+        if (hub.tab !== 'music') refreshWindows();
+        break;
+      case 'media-cmd':
+        mediaCmd(String(a.action || 'toggle'), a.value);
+        break;
+      case 'set-volume':
+        platform.system.setVolume(Number(a.value) || 0).catch(() => {});
+        break;
+      case 'window-act':
+        windowAct(a.id, String(a.action || 'focus'));
+        break;
+      case 'open-player': {
+        const name = (media && media.current && media.current.app) || 'Spotify';
+        goIdle();
+        platform.openApp(name).catch(() => toast(`Couldn't open ${name}`, 'error'));
+        break;
+      }
       case 'dismiss':
         if (flow.phase === 'confirm' && flow.confirmPending) return flow.confirmPending(false, 'dismissed');
         overlay.clearHighlight();
@@ -2022,6 +2215,12 @@ app.whenReady().then(async () => {
     writeText: (t) => writeIntoApp(t),
     recentNotifications: () => notificationList(),
     updateJarvis: () => updateJarvis(),
+    switchWindow: (name, action) => switchWindow(name, action),
+    nowPlaying: () => nowPlayingInfo(),
+    mediaCommand: async (action, value) => {
+      await platform.mediaCommand(action, value, media && media.current);
+      if (media) media.poke(350);
+    },
     notificationStatus: () => (notifier ? (notifier.status === 'watching' ? 'Nothing new yet.' : notifier.status) : 'Notifications in the notch are turned off.'),
     onSettingsChanged: () => {
       pushLive();
@@ -2088,6 +2287,7 @@ app.whenReady().then(async () => {
   applySettings();
   scheduler.start();
   startUpdater();
+  startMedia();
   screen.on('display-metrics-changed', placeNotch);
   screen.on('display-added', placeNotch);
   screen.on('display-removed', placeNotch);
@@ -2124,7 +2324,9 @@ function toolLabel(name, args = {}) {
     get_selected_text: 'Reading your selection',
     write_text: 'Writing it in',
     recent_notifications: 'Checking notifications',
-    update_jarvis: 'Checking for updates'
+    update_jarvis: 'Checking for updates',
+    switch_window: args.name ? `Switching to ${args.name}` : 'Showing your windows',
+    now_playing: 'Checking the music'
   };
   return map[name] || 'Working…';
 }

@@ -257,6 +257,193 @@ async function activeWindow() {
   }
 }
 
+// ---------- Open windows (the notch's window switcher) ----------
+/** [{ id, app, title, pid, min, active }] of the user's open windows, top-most first. Never throws. */
+async function listWindows() {
+  try {
+    if (PLATFORM === 'win32') {
+      const raw = await winHelper.call('wins', {}, 6000);
+      const list = typeof raw === 'string' ? JSON.parse(raw) : raw || [];
+      return list.map((w) => ({ id: String(w.id), app: String(w.app || ''), title: String(w.title || ''), pid: Number(w.pid) || 0, min: !!w.min, active: !!w.active }));
+    }
+    if (PLATFORM === 'darwin') {
+      const out = await jxa(
+        "var se = Application('System Events'); var out = []; var front = '';" +
+          ' try { front = se.processes.whose({ frontmost: true })[0].name(); } catch (e) {}' +
+          ' se.processes.whose({ backgroundOnly: false })().forEach(function (p) { try { var name = p.name(); var pid = p.unixId();' +
+          " p.windows().forEach(function (w, i) { try { var t = w.name(); if (!t) return; var min = false; try { min = w.attributes.byName('AXMinimized').value(); } catch (e) {}" +
+          ' out.push({ app: name, title: t, pid: pid, min: min, active: name === front && i === 0 }); } catch (e) {} }); } catch (e) {} });' +
+          ' JSON.stringify(out);'
+      );
+      return JSON.parse(String(out).trim() || '[]').slice(0, 40).map((w) => ({ ...w, id: `${w.pid}:${w.title}` }));
+    }
+    let rows = [];
+    const active = (await run('xdotool', ['getactivewindow'], { timeout: 1500 }).catch(() => '')).trim();
+    const wm = await run('wmctrl', ['-lp'], { timeout: 2000 }).catch(() => null);
+    if (wm !== null) {
+      for (const line of wm.split('\n')) {
+        const m = line.match(/^(0x[0-9a-f]+)\s+(-?\d+)\s+(\d+)\s+\S+\s+(.*)$/i);
+        if (!m || m[2] === '-1' || !m[4].trim()) continue;
+        rows.push({ id: String(parseInt(m[1], 16)), pid: Number(m[3]) || 0, title: m[4].trim() });
+      }
+    } else {
+      const ids = (await run('xdotool', ['search', '--onlyvisible', '--name', '.+'], { timeout: 2000 }).catch(() => '')).split('\n').filter(Boolean).slice(0, 40);
+      for (const id of ids) {
+        const title = (await run('xdotool', ['getwindowname', id], { timeout: 1000 }).catch(() => '')).trim();
+        if (!title) continue;
+        const pid = Number((await run('xdotool', ['getwindowpid', id], { timeout: 1000 }).catch(() => '')).trim()) || 0;
+        rows.push({ id, pid, title });
+      }
+    }
+    rows = rows.slice(0, 40).map((r) => {
+      let app = '';
+      try {
+        app = fs.readFileSync(`/proc/${r.pid}/comm`, 'utf8').trim();
+      } catch {}
+      return { ...r, app, min: false, active: r.id === active };
+    });
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+/** Focus, minimize or close one window from listWindows(). */
+async function windowAction(w, action) {
+  action = ['focus', 'minimize', 'close'].includes(action) ? action : 'focus';
+  if (PLATFORM === 'win32') return winHelper.call('winact', { hwnd: Number(w.id), action }, 5000);
+  if (PLATFORM === 'darwin') {
+    const pid = Number(w.pid) || 0;
+    const act =
+      action === 'close'
+        ? "var b = w.buttons.whose({ subrole: 'AXCloseButton' }); if (b.length) b[0].click();"
+        : action === 'minimize'
+          ? "w.attributes.byName('AXMinimized').value = true;"
+          : "try { w.attributes.byName('AXMinimized').value = false; } catch (e) {} p.frontmost = true; w.actions.byName('AXRaise').perform();";
+    return jxa(
+      `var se = Application('System Events'); var p = se.processes.whose({ unixId: ${pid} })[0];` +
+        ` var w = p.windows.whose({ name: ${JSON.stringify(String(w.title || ''))} })[0]; ${act} 'ok';`
+    );
+  }
+  const hex = `0x${Number(w.id).toString(16)}`;
+  if (action === 'minimize') return run('xdotool', ['windowminimize', String(w.id)]);
+  if (action === 'close') return run('wmctrl', ['-ic', hex]).catch(() => run('xdotool', ['windowclose', String(w.id)]));
+  return run('wmctrl', ['-ia', hex]).catch(() => run('xdotool', ['windowactivate', String(w.id)]));
+}
+
+// ---------- Now playing (Spotify first, else whatever is playing) ----------
+const MAC_PLAYERS = ['Spotify', 'Music'];
+
+/**
+ * { app, title, artist, album, playing, position, duration, shuffle, repeat, canSeek, art, artUrl } or null.
+ * position/duration in seconds; art is a data: URL (Windows) and artUrl an http(s)/file URL to fetch (mac, Linux). Never throws.
+ */
+async function nowPlaying() {
+  try {
+    if (PLATFORM === 'win32') {
+      const r = await winHelper.call('media', {}, 9000);
+      if (!r || !(r.title || r.artist)) return null;
+      const playing = Number(r.status) === 4;
+      // "Spotify.exe", "Chrome", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic" -> a readable name
+      const app = String(r.app || '').split('!').pop().replace(/\.exe$/i, '').split(/[\\/.]/).filter(Boolean).pop() || 'Media';
+      return {
+        app: /spotify/i.test(r.app) ? 'Spotify' : app.charAt(0).toUpperCase() + app.slice(1),
+        title: String(r.title || ''),
+        artist: String(r.artist || ''),
+        album: String(r.album || ''),
+        playing,
+        position: Math.max(0, Number(r.position) || 0) + (playing ? Math.max(0, Math.min(Number(r.age) || 0, 36000)) : 0),
+        duration: Math.max(0, Number(r.duration) || 0),
+        shuffle: r.shuffle === null || r.shuffle === undefined ? null : !!r.shuffle,
+        repeat: r.repeat === null || r.repeat === undefined ? null : ['off', 'track', 'all'][Number(r.repeat)] || 'off',
+        canSeek: !!r.canSeek,
+        art: typeof r.art === 'string' && r.art.startsWith('data:image/') ? r.art : null
+      };
+    }
+    if (PLATFORM === 'darwin') {
+      for (const name of MAC_PLAYERS) {
+        const spotify = name === 'Spotify';
+        const out = await applescript(
+          `if application "${name}" is running then\n tell application "${name}"\n  set t to current track\n` +
+            `  return (player state as string) & tab & (name of t) & tab & (artist of t) & tab & (album of t) & tab & ` +
+            `${spotify ? '(artwork url of t)' : '""'} & tab & (player position as string) & tab & ((duration of t) as string) & tab & ` +
+            `${spotify ? '(shuffling as string) & tab & (repeating as string)' : '(shuffle enabled as string) & tab & (song repeat as string)'}\n end tell\nend if`
+        ).catch(() => '');
+        const f = String(out).replace(/\n$/, '').split('\t');
+        if (f.length < 7 || !(f[1] || f[2])) continue;
+        const num = (v) => Number(String(v).replace(',', '.')) || 0;
+        return {
+          app: name,
+          title: f[1],
+          artist: f[2],
+          album: f[3],
+          playing: f[0] === 'playing',
+          position: num(f[5]),
+          duration: spotify ? num(f[6]) / 1000 : num(f[6]),
+          shuffle: f[7] === 'true',
+          repeat: spotify ? (f[8] === 'true' ? 'all' : 'off') : f[8] === 'one' ? 'track' : f[8] === 'all' ? 'all' : 'off',
+          canSeek: true,
+          artUrl: /^https:\/\//.test(f[4]) ? f[4] : null
+        };
+      }
+      return null;
+    }
+    const P = ['--player=spotify,%any'];
+    const fmt = '{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{playerName}}';
+    const [meta, shuffle, loop] = await Promise.all([
+      run('playerctl', [...P, 'metadata', '--format', fmt], { timeout: 2000 }),
+      run('playerctl', [...P, 'shuffle'], { timeout: 2000 }).catch(() => ''),
+      run('playerctl', [...P, 'loop'], { timeout: 2000 }).catch(() => '')
+    ]);
+    const f = meta.replace(/\n$/, '').split('\t');
+    if (f.length < 8 || !(f[1] || f[2])) return null;
+    const player = f[7] || 'Media';
+    return {
+      app: /spotify/i.test(player) ? 'Spotify' : player.charAt(0).toUpperCase() + player.slice(1),
+      title: f[1],
+      artist: f[2],
+      album: f[3],
+      playing: f[0] === 'Playing',
+      position: (Number(f[5]) || 0) / 1e6,
+      duration: (Number(f[6]) || 0) / 1e6,
+      shuffle: shuffle.trim() ? /on/i.test(shuffle) : null,
+      repeat: loop.trim() ? ({ None: 'off', Track: 'track', Playlist: 'all' }[loop.trim()] || 'off') : null,
+      canSeek: true,
+      artUrl: /^(https:|file:)/.test(f[4]) ? f[4] : null
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** play | pause | toggle | next | previous | shuffle | repeat | seek (value = seconds). */
+async function mediaCommand(action, value, cur) {
+  if (PLATFORM === 'win32') return winHelper.call('mediacmd', { action, value: Number(value) || 0 }, 8000);
+  if (PLATFORM === 'darwin') {
+    const name = (cur && MAC_PLAYERS.includes(cur.app) && cur.app) || 'Spotify';
+    const spotify = name === 'Spotify';
+    const verb = {
+      play: 'play',
+      pause: 'pause',
+      toggle: 'playpause',
+      next: 'next track',
+      previous: 'previous track',
+      shuffle: spotify ? 'set shuffling to not shuffling' : 'set shuffle enabled to not shuffle enabled',
+      repeat: spotify ? 'set repeating to not repeating' : 'set song repeat to (if song repeat is off then all else off)',
+      seek: `set player position to ${Math.max(0, Number(value) || 0)}`
+    }[action] || 'playpause';
+    return applescript(`if application "${name}" is running then\ntell application "${name}" to ${verb}\nend if`);
+  }
+  const P = ['--player=spotify,%any'];
+  if (action === 'shuffle') return run('playerctl', [...P, 'shuffle', 'Toggle']);
+  if (action === 'repeat') {
+    const next = { off: 'Playlist', all: 'Track', track: 'None' }[(cur && cur.repeat) || 'off'] || 'Playlist';
+    return run('playerctl', [...P, 'loop', next]);
+  }
+  if (action === 'seek') return run('playerctl', [...P, 'position', String(Math.max(0, Number(value) || 0))]);
+  return run('playerctl', [...P, { play: 'play', pause: 'pause', next: 'next', previous: 'previous' }[action] || 'play-pause']);
+}
+
 // ---------- System controls ----------
 const system = {
   async getVolume() {
@@ -395,4 +582,4 @@ function stopAll() {
   if (winHelper) winHelper.stop();
 }
 
-module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks, uiElements, activeWindow, winHelper };
+module.exports = { PLATFORM, input, system, openApp, closeApp, listApps, stopAll, parseCombo, winVks, uiElements, activeWindow, listWindows, windowAction, nowPlaying, mediaCommand, winHelper };
